@@ -118,11 +118,46 @@ void presentCpu(cx::Host &host, cx::DrawList const &list,
   // glyphs).
   const cx::f32 scale = chatpresent::presentationScale(host);
 
+  if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
+    fprintf(stderr, "draw: scale=%.3f logical=%.0fx%.0f\n", scale,
+            host.size().w, host.size().h);
+
+    for (size_t i = 0; i < list.size(); ++i) {
+      const cx::DrawCommand &command = list.commands()[i];
+
+      if (command.kind == cx::DrawCommandKind::Text) {
+        fprintf(stderr, "  text x=%.1f y=%.1f clip=%.1f,%.1f %.1fx%.1f: %.*s\n",
+                command.point.x, command.point.y, command.clip.x,
+                command.clip.y, command.clip.w, command.clip.h,
+                static_cast<int>(command.text.length()),
+                reinterpret_cast<const char *>(command.text.data()));
+      }
+    }
+  }
+
   chatpresent::paint(list, host.size(), scale, frame, scratch);
   host.present(frame.canvas);
 }
 
 #ifdef _WIN32
+// A GDI readback of the live window: the only way to see what start-up really
+// presents, before any resize.
+bool captureWindow(cx::Host &host, stl::StringView path) {
+  auto *win = dynamic_cast<cx::Win32Host *>(&host);
+
+  if (win == nullptr) {
+    return false;
+  }
+
+  stl::Buffer rgba;
+  cx::Win32Host::Capture capture = win->captureClientArea(rgba, true);
+
+  stl::Buffer pathZ(path);
+
+  pathZ.cStr();
+
+  return cx::Win32Host::writeBmp(stl::StringView(pathZ), capture.canvas);
+}
 namespace {
 // DirectWrite loads a font through a file path, and the .exe carries the
 // committed TTF inside libmol. Write those bytes to %TEMP% once and use that
@@ -270,10 +305,16 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
   return 0;
 }
 
-int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo) {
+#ifndef _WIN32
+bool captureWindow(cx::Host &, stl::StringView) { return false; }
+#endif
+
+int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
+                   stl::StringView windowShot, u64 windowShotDelayMs) {
   cx::DrawList list;
   cx::DrawList scratch;
   chatpresent::CanvasBuffer frame;
+  const u64 started = cx::nowUs();
 
   app.build();
 
@@ -320,6 +361,14 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo) {
 
       if (app.viewRoot().paint(list)) {
         presentCpu(host, list, frame, scratch);
+
+        if (!windowShot.empty()) {
+          const bool wrote = captureWindow(host, windowShot);
+
+          fprintf(stderr, "chat: window shot %s\n",
+                  wrote ? "written" : "failed");
+          return wrote ? 0 : 1;
+        }
       } else {
         app.viewRoot().frame().run();
       }
@@ -343,6 +392,8 @@ int main(int argc, char **argv) {
   stl::StringView send;
   stl::StringView stopMsText;
   stl::StringView densityText;
+  stl::StringView windowShot;
+  stl::StringView windowShotDelayText;
   bool headless = false;
   bool demo = false;
   bool settings = false;
@@ -381,6 +432,16 @@ int main(int argc, char **argv) {
     if (arg.startsWith(stl::StringView(u8"--density="))) {
       densityText =
           arg.suffix(arg.length() - stl::StringView(u8"--density=").length());
+      continue;
+    }
+    if (arg.startsWith(stl::StringView(u8"--window-shot-delay="))) {
+      windowShotDelayText = arg.suffix(
+          arg.length() - stl::StringView(u8"--window-shot-delay=").length());
+      continue;
+    }
+    if (arg.startsWith(stl::StringView(u8"--window-shot="))) {
+      windowShot = arg.suffix(arg.length() -
+                              stl::StringView(u8"--window-shot=").length());
       continue;
     }
     if (arg == stl::StringView(u8"--settings")) {
@@ -494,15 +555,31 @@ int main(int argc, char **argv) {
     }
 
     cx::f32 density = 0.0f;
+    cx::f32 fraction = 0.0f;
+    cx::f32 divisor = 1.0f;
+    bool afterPoint = false;
+    const u8 *densityBytes =
+        static_cast<const u8 *>(densityText.data());
 
     for (size_t i = 0; i < densityText.length(); ++i) {
-      const u8 digit = static_cast<const u8 *>(densityText.data())[i];
+      const u8 digit = densityBytes[i];
 
+      if (digit == u8'.') {
+        afterPoint = true;
+        continue;
+      }
       if (digit < u8'0' || digit > u8'9') {
         break;
       }
-      density = density * 10.0f + static_cast<cx::f32>(digit - u8'0');
+      if (afterPoint) {
+        divisor *= 10.0f;
+        fraction += static_cast<cx::f32>(digit - u8'0') / divisor;
+      } else {
+        density = density * 10.0f + static_cast<cx::f32>(digit - u8'0');
+      }
     }
+
+    density += fraction;
 
     if (!(density > 0.0f)) {
       density = 1.0f;
@@ -538,5 +615,16 @@ int main(int argc, char **argv) {
   cx::ViewRoot root;
   chatapp::ChatApp app(root, baseUrl, statePath);
 
-  return runInteractive(host, app, demo);
+  u64 windowShotDelayMs = 0;
+
+  for (size_t i = 0; i < windowShotDelayText.length(); ++i) {
+    const u8 digit = static_cast<const u8 *>(windowShotDelayText.data())[i];
+
+    if (digit < u8'0' || digit > u8'9') {
+      break;
+    }
+    windowShotDelayMs = windowShotDelayMs * 10 + (digit - u8'0');
+  }
+
+  return runInteractive(host, app, demo, windowShot, windowShotDelayMs);
 }

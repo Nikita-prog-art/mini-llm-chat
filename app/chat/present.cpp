@@ -120,12 +120,23 @@ void CanvasBuffer::resize(cx::Size size) {
   canvas = cx::Canvas{w, h, stride, static_cast<u8 *>(pixels.mutData())};
 }
 
+void CanvasBuffer::clear() {
+  const size_t bytes =
+      static_cast<size_t>(width > 0 ? width : 0) *
+      static_cast<size_t>(height > 0 ? height : 0) * 4u;
+
+  if (bytes != 0) {
+    pixels.zero(bytes);
+  }
+}
+
 void paint(cx::DrawList const &list, cx::Size logical, cx::f32 scale,
            CanvasBuffer &frame, cx::DrawList &scratch) {
   cx::TextBackend *backend = &cx::bricksTextBackend();
 
   if (!(scale > 1.0f)) {
     frame.resize(logical);
+    frame.clear();
     cx::rasterize(list, frame.canvas, backend);
 
     return;
@@ -136,6 +147,7 @@ void paint(cx::DrawList const &list, cx::Size logical, cx::f32 scale,
   ScaledTextBackend scaled{backend, scale};
 
   frame.resize(cx::Size{logical.w * scale, logical.h * scale});
+  frame.clear();
   cx::rasterize(scratch, frame.canvas, &scaled);
 }
 } // namespace chatpresent

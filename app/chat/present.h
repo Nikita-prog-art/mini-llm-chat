@@ -63,6 +63,12 @@ struct CanvasBuffer {
   i32 height = 0;
 
   void resize(cx::Size size);
+
+  // Clears to transparent black. The rasterizer only writes the pixels it
+  // covers, so a reused canvas must be cleared or the previous frame shows
+  // through wherever the new one has no command (a stale status text stayed
+  // under the new one in the window's transparent header strip).
+  void clear();
 };
 
 // Rasterizes the logical list at `scale` (1.0 = straight 1:1 render).

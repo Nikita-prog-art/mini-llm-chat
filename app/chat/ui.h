@@ -337,6 +337,8 @@ public:
   Sidebar *sidebar() const noexcept;
   MainPane *main() const noexcept;
 
+  void paint(cx::DrawList &out) const override;
+
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
   void arrangeContent(cx::Rect content) override;

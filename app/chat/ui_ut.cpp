@@ -135,6 +135,24 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(harness.ui->sidebar()->bounds().w == chatui::sidebarWidth);
   }
 
+  // The root is the only view that covers the whole window: without its
+  // background the header strip stayed transparent, and a reused window canvas
+  // showed the previous frame's text through the new one.
+  STD_TEST(RootPaintsAnOpaqueBackground) {
+    Harness harness;
+
+    harness.sync();
+    harness.arrange(1000.0f, 700.0f);
+
+    cx::DrawList list;
+
+    STD_INSIST(harness.root.paint(list));
+    STD_INSIST(list.size() > 0);
+    STD_INSIST(list.commands()[0].kind == cx::DrawCommandKind::Rect);
+    STD_INSIST(list.commands()[0].rect.w == 1000.0f);
+    STD_INSIST(list.commands()[0].rect.h == 700.0f);
+  }
+
   // A header value wider than its box used to paint over the next label (the
   // status ended up under the model name at the first, smaller window size).
   STD_TEST(HeaderTextFitsItsBox) {

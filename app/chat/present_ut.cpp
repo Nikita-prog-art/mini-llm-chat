@@ -158,6 +158,25 @@ STD_TEST_SUITE(ChatPresent) {
     STD_INSIST(at(4, 4) == 0);
   }
 
+  STD_TEST(PaintClearsAReusedCanvas) {
+    cx::setBricksTextBackend(nullptr);
+
+    chatpresent::CanvasBuffer frame;
+    cx::DrawList scratch;
+    cx::DrawList red;
+
+    red.rect(cx::Rect{0.0f, 0.0f, 8.0f, 8.0f}, cx::rgb(255, 0, 0));
+    chatpresent::paint(red, cx::Size{8.0f, 8.0f}, 1.0f, frame, scratch);
+    STD_INSIST(frame.canvas.pixels[0] == 255);
+
+    // An empty frame over the same buffer must not keep the old pixels: the
+    // window loop reuses one CanvasBuffer for every frame.
+    cx::DrawList empty;
+
+    chatpresent::paint(empty, cx::Size{8.0f, 8.0f}, 1.0f, frame, scratch);
+    STD_INSIST(frame.canvas.pixels[0] == 0);
+  }
+
   STD_TEST(PresentationScaleOfAHeadlessHostIsOne) {
     cx::HeadlessHost host(
         cx::HostConfig{u8"chat-test", cx::Size{800.0f, 600.0f}, 1.0f});

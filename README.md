@@ -80,7 +80,8 @@ chat [--headless] [--demo] [--shot=FILE.bmp] [--state=FILE.json]
 * `--headless --shot=x.bmp` paints one frame into an offscreen canvas and writes
   a 24-bit BMP; `--send` performs one real request first, `--stop-ms=N` cancels
   it after N ms, `--settings` opens the settings pane, `--density=N` renders the
-  shot at N× logical pixels (the physical-size path used on HiDPI windows).
+  shot at N× logical pixels, also fractional (`--density=1.25`), which is the
+  physical-size path used on HiDPI windows.
 
 ### Keyboard
 
@@ -141,7 +142,7 @@ and prints `chat headless ok nodes=… commands=… messages=… model=…`.
 | Path | Role |
 | --- | --- |
 | `app/chat/main.cpp` | host selection, frame loop (`poll → pump → sync → arrange → paint`), headless harness, BMP writer |
-| `app/chat/present.{h,cpp}` | density-aware CPU present: `ScaledTextBackend`, display-list scaling, `CanvasBuffer` |
+| `app/chat/present.{h,cpp}` | density-aware CPU present: `ScaledTextBackend`, display-list scaling, `CanvasBuffer` (cleared every frame) |
 | `app/chat/app.{h,cpp}` | `ChatApp`: owns the store and both clients, implements the views' command interface, turns sink callbacks into store mutations |
 | `app/chat/ui.{h,cpp}` | hand-written view tree: `ChatRoot`, `Sidebar`, `ChatRow`, `MainPane`, `MessageList`, `MessageView`, `SettingsPane` |
 | `app/chat/store.{h,cpp}` | `ChatStore`: conversations/messages in one `stl::ObjPool`, JSON load/save, revision counter |

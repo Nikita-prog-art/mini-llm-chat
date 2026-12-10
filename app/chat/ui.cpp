@@ -1058,6 +1058,14 @@ cx::Size ChatRoot::measureContent(cx::Constraints constraints) const {
   return cx::clampSize(cx::Size{width, height}, constraints);
 }
 
+void ChatRoot::paint(cx::DrawList &out) const {
+  // The two panes paint their own surfaces, but the header strip between them
+  // is backgroundless: without this a window that reuses its canvas keeps the
+  // previous frame's text under the new one.
+  out.rect(bounds(), cx::bricksTheme().pageBackground);
+  cx::View::paint(out);
+}
+
 void ChatRoot::arrangeContent(cx::Rect content) {
   sidebar_->arrange(cx::Rect{content.x, content.y, sidebarWidth, content.h});
   main_->arrange(cx::Rect{content.x + sidebarWidth, content.y,
