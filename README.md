@@ -27,7 +27,9 @@ Windows `.exe` from the same sources.
   selected model, system prompt) is saved as JSON and restored on the next run.
 * **Density-aware rendering**: the view tree arranges in logical pixels and the
   frame is rasterized at the window's physical size (`ScaledTextBackend`), so a
-  150-160% Windows display gets crisp glyphs instead of a stretched bitmap.
+  150-160% Windows display gets crisp glyphs instead of a stretched bitmap
+  (`docs/hidpi-compare.png`: nearest-neighbour upscale on top, density-2 render
+  below).
 * **Headless rendering** (`--headless --shot=…`, `--density=N`) for
   deterministic screenshots and protocol gates, on Linux and on Windows.
 * **No threads in the app**: one frame loop pumps a non-blocking socket client
