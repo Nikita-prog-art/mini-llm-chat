@@ -110,12 +110,8 @@ bool writeBmp(const char *path, cx::Canvas const &canvas) {
   return written == out.used();
 }
 
-void presentCpu(cx::Host &host, cx::DrawList const &list,
-                chatpresent::CanvasBuffer &frame, cx::DrawList &scratch) {
-  // Render at the physical pixel size the window presents at: handing the host
-  // a logical canvas makes it stretch the bitmap, and on a 150-160% display
-  // that turns every stem into a blurred block ("bold" text, wider-looking
-  // glyphs).
+// Debug helper: the commands of one frame, in logical coordinates.
+void dumpDrawList(cx::Host &host, cx::DrawList const &list) {
   const cx::f32 scale = chatpresent::presentationScale(host);
 
   if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
@@ -134,8 +130,18 @@ void presentCpu(cx::Host &host, cx::DrawList const &list,
       }
     }
   }
+}
 
-  chatpresent::paint(list, host.size(), scale, frame, scratch);
+void presentCpu(cx::Host &host, cx::DrawList const &list,
+                chatpresent::CanvasBuffer &frame, cx::DrawList &scratch) {
+  // Render at the physical pixel size the window presents at: handing the host
+  // a logical canvas makes it stretch the bitmap, and on a 150-160% display
+  // that turns every stem into a blurred block ("bold" text, wider-looking
+  // glyphs).
+  dumpDrawList(host, list);
+
+  chatpresent::paint(list, host.size(), chatpresent::presentationScale(host),
+                     frame, scratch);
   host.present(frame.canvas);
 }
 
@@ -312,8 +318,7 @@ bool captureWindow(cx::Host &, stl::StringView) { return false; }
 int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
                    stl::StringView windowShot, u64 windowShotDelayMs) {
   cx::DrawList list;
-  cx::DrawList scratch;
-  chatpresent::CanvasBuffer frame;
+  chatpresent::Presenter presenter;
   const u64 started = cx::nowUs();
 
   app.build();
@@ -340,6 +345,7 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
       if (event.type == cx::EventType::Resize) {
         app.ui()->arrange(cx::Rect{0.0f, 0.0f, event.size.w, event.size.h});
         app.viewRoot().invalidate();
+        presenter.invalidate();
         continue;
       }
 
@@ -373,15 +379,36 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
 
     if (app.viewRoot().frameNeeded()) {
       app.ui()->arrange(cx::Rect{0.0f, 0.0f, host.size().w, host.size().h});
+
+      // Snapshot the damage first: invalidate() below adds the whole window to
+      // it, so it must be read before. paint() emits only damaged subtrees, so
+      // invalidate too: the damage path repaints only the damaged pixels, but
+      // every pixel inside them must come from a complete frame (background
+      // first, then the widgets).
+      const cx::Damage damage = app.viewRoot().damage();
+
+      app.viewRoot().invalidate();
       list.clear();
 
-      // ViewRoot::paint paints only damaged subtrees. The CPU presenter clears
-      // the canvas and blits it whole, so a partial list would leave the rest of
-      // the window black; invalidate first to make every frame complete.
-      app.viewRoot().invalidate();
-
       if (app.viewRoot().paint(list)) {
-        presentCpu(host, list, frame, scratch);
+        // Consume the accumulated damage (paint() does not clear it): keeping
+        // it would make every following frame look like a full-window repaint.
+        cx::Damage consumed;
+
+        app.viewRoot().takeDamage(consumed);
+
+        dumpDrawList(host, list);
+
+        if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
+          fprintf(stderr,
+                  "damage: rects=%u bounds=%.0f,%.0f %.0fx%.0f present=%s\n",
+                  damage.count(), damage.bounds().x, damage.bounds().y,
+                  damage.bounds().w, damage.bounds().h,
+                  (presenter.needsFullFrame() || damage.empty()) ? "full"
+                                                                 : "damage");
+        }
+
+        presenter.present(host, list, damage);
 
         if (!windowShot.empty()) {
           const bool wrote = captureWindow(host, windowShot);

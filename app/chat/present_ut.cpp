@@ -1,6 +1,11 @@
 #include <app/chat/present.h>
 
 #include <mol/host/headless.h>
+#include <mol/paint/damage.h>
+
+#ifdef _WIN32
+#include <mol/host/win32.h>
+#endif
 
 #include <mol/bricks/theme.h>
 #include <mol/paint/draw_list.h>
@@ -38,6 +43,98 @@ struct RecordingBackend : cx::TextBackend {
     return cx::TextMetrics{8.0f, 10.0f, 4.0f, 16.0f};
   }
 };
+// A host that presents into memory, so a presenter test can read every pixel
+// and count how many were copied (a damage-limited present must copy only the
+// damage rectangles).
+struct FrameHost : cx::Host {
+  cx::Size logical{100.0f, 50.0f};
+  cx::f32 scale = 1.0f;
+  stl::Buffer pixels;
+  i32 width = 0;
+  i32 height = 0;
+  u64 copied = 0;
+
+  cx::Size size() const noexcept override { return logical; }
+
+  cx::Size pixelSize() const noexcept override {
+    return cx::Size{logical.w * scale, logical.h * scale};
+  }
+
+  cx::f32 dpiScale() const noexcept override { return scale; }
+
+  bool poll(cx::Event &) override { return false; }
+
+  bool wait(u64) override { return false; }
+
+  void present(cx::Canvas const &canvas) override {
+    ensure(canvas.width, canvas.height);
+    copy(canvas,
+         cx::Rect{0.0f, 0.0f, (cx::f32)canvas.width, (cx::f32)canvas.height});
+  }
+
+  void present(cx::Canvas const &canvas, cx::Damage const &damage) override {
+    ensure(canvas.width, canvas.height);
+
+    cx::Rect rects[cx::Damage::maxRects];
+    const u32 count =
+        cx::pixelDamage(damage, canvas.width, canvas.height, rects);
+
+    for (u32 i = 0; i < count; ++i) {
+      copy(canvas, rects[i]);
+    }
+  }
+
+  cx::Color pixel(i32 x, i32 y) const {
+    const u8 *at = static_cast<const u8 *>(pixels.data()) +
+                   ((size_t)y * (size_t)width + (size_t)x) * 4u;
+
+    return cx::rgba(at[0], at[1], at[2], at[3]);
+  }
+
+private:
+  void ensure(i32 w, i32 h) {
+    if (w == width && h == height) {
+      return;
+    }
+
+    width = w;
+    height = h;
+    pixels.zero((size_t)w * (size_t)h * 4u);
+  }
+
+  void copy(cx::Canvas const &canvas, cx::Rect rect) {
+    const i32 x0 = (i32)rect.x;
+    const i32 y0 = (i32)rect.y;
+    const i32 x1 = (i32)rect.right();
+    const i32 y1 = (i32)rect.bottom();
+
+    for (i32 y = y0; y < y1; ++y) {
+      const u8 *src = canvas.row(y) + (size_t)x0 * 4u;
+      u8 *dst = static_cast<u8 *>(pixels.mutData()) +
+                ((size_t)y * (size_t)width + (size_t)x0) * 4u;
+
+      for (i32 x = x0; x < x1; ++x) {
+        dst[0] = src[0];
+        dst[1] = src[1];
+        dst[2] = src[2];
+        dst[3] = src[3];
+        src += 4;
+        dst += 4;
+      }
+
+      copied += (u64)(x1 - x0);
+    }
+  }
+};
+
+const cx::Color testBackground = cx::rgb(10, 20, 30);
+const cx::Color testRed = cx::rgb(255, 0, 0);
+const cx::Color testGreen = cx::rgb(0, 255, 0);
+
+void paintBase(cx::DrawList &list) {
+  list.rect(cx::Rect{0.0f, 0.0f, 100.0f, 50.0f}, testBackground);
+  list.rect(cx::Rect{0.0f, 0.0f, 50.0f, 50.0f}, testRed);
+}
 } // namespace
 
 STD_TEST_SUITE(ChatPresent) {
@@ -176,6 +273,195 @@ STD_TEST_SUITE(ChatPresent) {
     chatpresent::paint(empty, cx::Size{8.0f, 8.0f}, 1.0f, frame, scratch);
     STD_INSIST(frame.canvas.pixels[0] == 0);
   }
+
+  STD_TEST(DamagePresentKeepsUndamagedPixels) {
+    FrameHost host;
+    chatpresent::Presenter presenter;
+
+    cx::DrawList base;
+
+    paintBase(base);
+    presenter.present(host, base, cx::Damage{});
+    STD_INSIST(host.pixel(10, 10) == testRed);
+    STD_INSIST(host.pixel(90, 10) == testBackground);
+
+    const u64 before = host.copied;
+    cx::DrawList next;
+
+    next.rect(cx::Rect{0.0f, 0.0f, 100.0f, 50.0f}, testBackground);
+    next.rect(cx::Rect{0.0f, 0.0f, 50.0f, 50.0f}, testGreen);
+
+    cx::Damage damage;
+
+    damage.add(cx::Rect{0.0f, 0.0f, 50.0f, 50.0f});
+    presenter.present(host, next, damage);
+
+    STD_INSIST(host.pixel(10, 10) == testGreen);
+    STD_INSIST(host.pixel(90, 10) == testBackground);
+    // Only the damaged rectangle reached the host.
+    STD_INSIST(host.copied - before == 50u * 50u);
+  }
+
+  STD_TEST(DamagePresentErasesTheOldWidget) {
+    FrameHost host;
+    chatpresent::Presenter presenter;
+
+    cx::DrawList base;
+
+    paintBase(base);
+    base.rect(cx::Rect{10.0f, 10.0f, 20.0f, 10.0f}, cx::rgb(255, 255, 255));
+    presenter.present(host, base, cx::Damage{});
+    STD_INSIST(host.pixel(15, 15) == cx::rgb(255, 255, 255));
+
+    // The new frame has background only there: the damage rectangle must be
+    // cleared before rasterizing, or the old white rectangle would remain.
+    cx::DrawList next;
+
+    next.rect(cx::Rect{0.0f, 0.0f, 100.0f, 50.0f}, testBackground);
+
+    cx::Damage damage;
+
+    damage.add(cx::Rect{10.0f, 10.0f, 20.0f, 10.0f});
+    presenter.present(host, next, damage);
+
+    STD_INSIST(host.pixel(15, 15) == testBackground);
+  }
+
+  STD_TEST(InvalidatedPresenterRepaintsEverything) {
+    FrameHost host;
+    chatpresent::Presenter presenter;
+
+    cx::DrawList base;
+
+    paintBase(base);
+    presenter.present(host, base, cx::Damage{});
+
+    const u64 before = host.copied;
+
+    presenter.invalidate();
+    presenter.present(host, base, cx::Damage{});
+
+    STD_INSIST(host.copied - before == 100u * 50u);
+  }
+
+  STD_TEST(PresenterRepaintsFullyAfterResize) {
+    FrameHost host;
+    chatpresent::Presenter presenter;
+
+    cx::DrawList base;
+
+    paintBase(base);
+    presenter.present(host, base, cx::Damage{});
+
+    host.logical = cx::Size{120.0f, 60.0f};
+
+    cx::DrawList bigger;
+
+    bigger.rect(cx::Rect{0.0f, 0.0f, 120.0f, 60.0f}, testBackground);
+    // Empty damage would be a no-op in the damage path; a size change has to
+    // fall back to a full frame instead.
+    presenter.present(host, bigger, cx::Damage{});
+
+    STD_INSIST(host.width == 120);
+    STD_INSIST(host.height == 60);
+    STD_INSIST(host.pixel(110, 55) == testBackground);
+  }
+
+  STD_TEST(PresenterScalesDamageToPhysicalPixels) {
+    FrameHost host;
+
+    host.scale = 2.0f;
+
+    chatpresent::Presenter presenter;
+
+    cx::DrawList base;
+
+    paintBase(base);
+    presenter.present(host, base, cx::Damage{});
+    STD_INSIST(host.width == 200);
+    STD_INSIST(host.pixel(10, 10) == testRed);
+    STD_INSIST(host.pixel(150, 10) == testBackground);
+
+    const u64 before = host.copied;
+    cx::DrawList next;
+
+    next.rect(cx::Rect{0.0f, 0.0f, 100.0f, 50.0f}, testBackground);
+    next.rect(cx::Rect{0.0f, 0.0f, 50.0f, 50.0f}, testGreen);
+
+    cx::Damage damage;
+
+    damage.add(cx::Rect{0.0f, 0.0f, 50.0f, 50.0f});
+    presenter.present(host, next, damage);
+
+    STD_INSIST(host.pixel(10, 10) == testGreen);
+    STD_INSIST(host.pixel(150, 10) == testBackground);
+    // The logical rect is 50x50, so the physical copy is 100x100 pixels.
+    STD_INSIST(host.copied - before == 100u * 100u);
+  }
+
+#ifdef _WIN32
+  // The window path presents through the retained DIB: a damage-limited
+  // present must copy exactly the damaged pixels into it and leave the rest of
+  // the previous frame intact (DIB kept = the next WM_PAINT is still correct).
+  STD_TEST(Win32DamagePresentKeepsTheRestOfTheDib) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::Win32Host host(
+        cx::HostConfig{u8"chat-test", cx::Size{64.0f, 32.0f}, 1.0f});
+
+    STD_INSIST(host.available());
+
+    // The client pixel size arrives with WM_SIZE; drain it before presenting.
+    cx::Event event;
+
+    while (host.poll(event)) {
+    }
+
+    // The window manager may size the client by the display DPI, so the canvas
+    // is the host's physical rectangle, not the requested logical one.
+    const cx::Size canvasSize = host.pixelSize();
+
+    STD_INSIST(canvasSize.w >= 64.0f);
+    STD_INSIST(canvasSize.h >= 32.0f);
+
+    cx::DrawList scratch;
+    const auto paintList = [&scratch,
+                            canvasSize](cx::DrawList const &list,
+                                        chatpresent::CanvasBuffer &frame) {
+      chatpresent::paint(list, canvasSize, 1.0f, frame, scratch);
+    };
+
+    const cx::Color red = cx::rgb(255, 0, 0);
+    const cx::Color blue = cx::rgb(0, 0, 255);
+    cx::DrawList redList;
+
+    redList.rect(cx::Rect{0.0f, 0.0f, canvasSize.w, canvasSize.h}, red);
+
+    chatpresent::CanvasBuffer redFrame;
+
+    paintList(redList, redFrame);
+    host.present(redFrame.canvas);
+    STD_INSIST(host.presentedPixel(2, 2) == red);
+    STD_INSIST(host.presentedPixel(60, 30) == red);
+
+    cx::DrawList blueList;
+
+    blueList.rect(cx::Rect{0.0f, 0.0f, 8.0f, 8.0f}, blue);
+
+    chatpresent::CanvasBuffer blueFrame;
+
+    paintList(blueList, blueFrame);
+
+    cx::Damage damage;
+
+    damage.add(cx::Rect{0.0f, 0.0f, 8.0f, 8.0f});
+    host.present(blueFrame.canvas, damage);
+
+    STD_INSIST(host.presentedPixel(2, 2) == blue);
+    STD_INSIST(host.presentedPixel(60, 30) == red);
+    STD_INSIST(host.presentedPixel(20, 2) == red);
+  }
+#endif
 
   STD_TEST(PresentationScaleOfAHeadlessHostIsOne) {
     cx::HeadlessHost host(

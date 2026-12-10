@@ -71,7 +71,36 @@ struct CanvasBuffer {
   void clear();
 };
 
-// Rasterizes the logical list at `scale` (1.0 = straight 1:1 render).
+// Rasterizes the logical list at `scale` (1.0 = straight 1:1 render) into a
+// freshly cleared canvas: the one-shot path used by the headless gates.
 void paint(cx::DrawList const &list, cx::Size logical, cx::f32 scale,
            CanvasBuffer &frame, cx::DrawList &scratch);
+
+// Persistent damage-preserving presenter for the window loop.
+//
+// The canvas survives between frames. A frame whose damage covers only a few
+// widgets is rasterized with the damage-limited rasterize() and presented with
+// Host::present(canvas, damage), so unchanged pixels are neither blended nor
+// copied; the first frame, a resize and a density change repaint everything.
+// The damaged rectangles are cleared before rasterizing, because the list is
+// the complete tree and its top-level background must overwrite the old text.
+struct Presenter {
+  CanvasBuffer frame;
+  cx::DrawList scratch;
+
+  // Next frame repaints the whole canvas (window shown, resized, scale change).
+  void invalidate() noexcept;
+
+  // Paints `list` (the complete tree, logical coordinates) and presents it.
+  // `damage` is logical, as ViewRoot::damage() reports; empty damage means the
+  // frame has no recorded rects and falls back to a full repaint.
+  void present(cx::Host &host, cx::DrawList const &list,
+               cx::Damage const &damage);
+
+  bool needsFullFrame() const noexcept { return full_; }
+
+private:
+  bool full_ = true;
+  cx::f32 scale_ = 0.0f;
+};
 } // namespace chatpresent

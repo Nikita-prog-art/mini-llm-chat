@@ -30,6 +30,12 @@ Windows `.exe` from the same sources.
   150-160% Windows display gets crisp glyphs instead of a stretched bitmap
   (`docs/hidpi-compare.png`: nearest-neighbour upscale on top, density-2 render
   below).
+* **Damage-preserving present**: the RGBA canvas survives between frames; a
+  frame repaints only the rectangles the tree reports as damaged — they are
+  cleared, rasterized with `rasterize(list, canvas, backend, damage)` and handed
+  to `Host::present(canvas, damage)`, so an unchanged pixel is neither blended
+  nor copied (the Win32 host copies just those rows into its retained DIB and
+  BitBlts them). A resize or a density change repaints the whole frame.
 * **Headless rendering** (`--headless --shot=…`, `--density=N`) for
   deterministic screenshots and protocol gates, on Linux and on Windows.
 * **No threads in the app**: one frame loop pumps a non-blocking socket client
@@ -146,7 +152,7 @@ and prints `chat headless ok nodes=… commands=… messages=… model=…`.
 | Path | Role |
 | --- | --- |
 | `app/chat/main.cpp` | host selection, frame loop (`poll → pump → sync → arrange → paint`), headless harness, BMP writer |
-| `app/chat/present.{h,cpp}` | density-aware CPU present: `ScaledTextBackend`, display-list scaling, `CanvasBuffer` (cleared every frame) |
+| `app/chat/present.{h,cpp}` | CPU present: `ScaledTextBackend` (density), display-list scaling, `Presenter` (persistent canvas, full and damage-limited frames) |
 | `app/chat/app.{h,cpp}` | `ChatApp`: owns the store and both clients, implements the views' command interface, turns sink callbacks into store mutations |
 | `app/chat/ui.{h,cpp}` | hand-written view tree: `ChatRoot`, `Sidebar`, `ChatRow`, `MainPane`, `MessageList`, `MessageView`, `SettingsPane` |
 | `app/chat/store.{h,cpp}` | `ChatStore`: conversations/messages in one `stl::ObjPool`, JSON load/save, revision counter |

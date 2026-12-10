@@ -1,7 +1,10 @@
 #include <app/chat/present.h>
 
 #include <mol/bricks/theme.h>
+#include <mol/paint/damage.h>
 #include <mol/raster/raster.h>
+
+#include <std/sys/crt.h>
 
 #include <math.h>
 
@@ -121,13 +124,94 @@ void CanvasBuffer::resize(cx::Size size) {
 }
 
 void CanvasBuffer::clear() {
-  const size_t bytes =
-      static_cast<size_t>(width > 0 ? width : 0) *
-      static_cast<size_t>(height > 0 ? height : 0) * 4u;
+  const size_t bytes = static_cast<size_t>(width > 0 ? width : 0) *
+                       static_cast<size_t>(height > 0 ? height : 0) * 4u;
 
   if (bytes != 0) {
     pixels.zero(bytes);
   }
+}
+
+void Presenter::invalidate() noexcept { full_ = true; }
+
+void Presenter::present(cx::Host &host, cx::DrawList const &list,
+                        cx::Damage const &damage) {
+  const cx::f32 scale = presentationScale(host);
+  const cx::Size logical = host.size();
+  // At density 1 the canvas is the logical rectangle; above it the host's
+  // physical rectangle is authoritative, so present() stays a 1:1 blit.
+  const cx::Size pixels = scale > 1.0f ? host.pixelSize() : logical;
+  const i32 width = static_cast<i32>(pixels.w);
+  const i32 height = static_cast<i32>(pixels.h);
+  const bool resized = width != frame.width || height != frame.height;
+  const bool full = full_ || resized || scale != scale_ || damage.empty();
+
+  frame.resize(pixels);
+
+  cx::TextBackend *backend = &cx::bricksTextBackend();
+
+  if (full) {
+    frame.clear();
+
+    if (scale > 1.0f) {
+      scaleDisplayList(list, scale, scratch);
+
+      ScaledTextBackend scaled{backend, scale};
+
+      cx::rasterize(scratch, frame.canvas, &scaled);
+    } else {
+      cx::rasterize(list, frame.canvas, backend);
+    }
+
+    host.present(frame.canvas);
+    full_ = false;
+    scale_ = scale;
+
+    return;
+  }
+
+  cx::Damage physical;
+
+  for (u32 i = 0; i < damage.count(); ++i) {
+    const cx::Rect rect = damage.rects()[i];
+
+    physical.add(cx::Rect{rect.x * scale, rect.y * scale, rect.w * scale,
+                          rect.h * scale});
+  }
+
+  cx::Rect rects[cx::Damage::maxRects];
+  const u32 count = cx::pixelDamage(physical, width, height, rects);
+
+  if (count == 0) {
+    return;
+  }
+
+  for (u32 i = 0; i < count; ++i) {
+    const i32 x0 = static_cast<i32>(rects[i].x);
+    const i32 y0 = static_cast<i32>(rects[i].y);
+    const i32 x1 = static_cast<i32>(rects[i].right());
+    const i32 y1 = static_cast<i32>(rects[i].bottom());
+
+    for (i32 y = y0; y < y1; ++y) {
+      u8 *row = static_cast<u8 *>(frame.pixels.mutData()) +
+                static_cast<size_t>(y) * static_cast<size_t>(frame.width) * 4u +
+                static_cast<size_t>(x0) * 4u;
+
+      stl::memZero(row, row + static_cast<size_t>(x1 - x0) * 4u);
+    }
+  }
+
+  if (scale > 1.0f) {
+    scaleDisplayList(list, scale, scratch);
+
+    ScaledTextBackend scaled{backend, scale};
+
+    cx::rasterize(scratch, frame.canvas, &scaled, physical);
+  } else {
+    cx::rasterize(list, frame.canvas, backend, physical);
+  }
+
+  host.present(frame.canvas, physical);
 }
 
 void paint(cx::DrawList const &list, cx::Size logical, cx::f32 scale,

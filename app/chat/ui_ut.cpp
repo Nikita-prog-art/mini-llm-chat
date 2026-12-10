@@ -153,6 +153,39 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(list.commands()[0].rect.h == 700.0f);
   }
 
+  // A status change must damage the header strip only: the window loop keys the
+  // damage-preserving present off this, and a whole-window damage would make
+  // every token of a stream repaint the full frame.
+  STD_TEST(StatusChangeDamagesOnlyTheHeader) {
+    Harness harness;
+
+    harness.sync();
+    harness.arrange(1180.0f, 800.0f);
+
+    cx::DrawList list;
+
+    STD_INSIST(harness.root.paint(list));
+
+    // The loop consumes the damage after every frame; without it the first
+    // frame's whole-window damage would stay in the list forever.
+    cx::Damage consumed;
+
+    harness.root.takeDamage(consumed);
+    STD_INSIST(harness.root.damage().empty());
+
+    harness.ui->main()->setStatus(StringView(u8"37 models"), false);
+
+    const cx::Damage damage = harness.root.damage();
+
+    STD_INSIST(!damage.empty());
+
+    const cx::Rect bounds = damage.bounds();
+
+    STD_INSIST(bounds.y < 60.0f);
+    STD_INSIST(bounds.h < 60.0f);
+    STD_INSIST(bounds.w < 1180.0f);
+  }
+
   // ViewRoot::paint emits only damaged subtrees. The window loop clears the
   // canvas and blits it whole, so it invalidates before painting; without that,
   // a status change painted a strip over an otherwise black window.
