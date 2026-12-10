@@ -19,6 +19,7 @@
 #include <windows.h>
 
 #include <mol/host/win32.h>
+#include <mol/text/sdl_ttf/embedded_font.h>
 #else
 #include <mol/host/sdl3.h>
 #endif
@@ -146,6 +147,50 @@ void presentCpu(cx::Host &host, cx::DrawList const &list, FrameCanvas &frame) {
   cx::rasterize(list, frame.canvas, &cx::bricksTextBackend());
   host.present(frame.canvas);
 }
+
+#ifdef _WIN32
+namespace {
+// DirectWrite loads a font through a file path, and the .exe carries the
+// committed TTF inside libmol. Write those bytes to %TEMP% once and use that
+// path, so a plain `chat.exe` has real glyphs without CX_DWRITE_FONT.
+stl::Buffer stageEmbeddedFont() {
+  char tempDir[MAX_PATH] = {};
+  const DWORD dirLength = GetTempPathA(MAX_PATH, tempDir);
+
+  if (dirLength == 0 || dirLength >= MAX_PATH) {
+    return stl::Buffer();
+  }
+
+  stl::Buffer path;
+
+  path.append(tempDir, dirLength);
+  path.append("mini-llm-chat-DejaVuSans.ttf",
+              sizeof("mini-llm-chat-DejaVuSans.ttf") - 1);
+  path.cStr();
+
+  const cx::FontBlob blob = cx::embeddedDejaVuSans();
+
+  if (blob.data == nullptr || blob.size == 0) {
+    return stl::Buffer();
+  }
+
+  FILE *file = fopen(reinterpret_cast<const char *>(path.data()), "wb");
+
+  if (file == nullptr) {
+    return stl::Buffer();
+  }
+
+  const size_t written = fwrite(blob.data, 1, blob.size, file);
+
+  if (fclose(file) != 0 || written != blob.size) {
+    remove(reinterpret_cast<const char *>(path.data()));
+    return stl::Buffer();
+  }
+
+  return path;
+}
+} // namespace
+#endif
 
 // Runs the frame loop's CPU half: build, pump until the requested work
 // settles, paint once.
@@ -314,7 +359,11 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo) {
 
 int main(int argc, char **argv) {
   stl::StringView shotPath;
-  stl::StringView statePath = chat::ChatStore::defaultPath();
+  // defaultPath() returns a Buffer by value: binding a StringView to it would
+  // dangle as soon as the temporary died, and the app would then save into
+  // a path made of freed memory (it did, under the Windows interop).
+  stl::Buffer defaultStatePath = chat::ChatStore::defaultPath();
+  stl::StringView statePath(defaultStatePath);
   stl::StringView baseUrl(u8"http://127.0.0.1:8787/v1");
   stl::StringView send;
   stl::StringView stopMsText;
@@ -412,7 +461,22 @@ int main(int argc, char **argv) {
   // committed TTF. CX_DWRITE_FONT may point at a Windows-visible copy (win.sh
   // stages one); otherwise the backend falls back to its __FILE__ path, which a
   // Windows process cannot read from a WSL checkout.
-  cx::DirectWriteTextBackend dwrite;
+  stl::Buffer stagedFont;
+  stl::StringView fontPath = cx::DirectWriteTextBackend::defaultFontPath();
+  const char *overridePath = getenv("CX_DWRITE_FONT");
+
+  if (overridePath != nullptr && overridePath[0] != '\0') {
+    fontPath = stl::StringView(overridePath);
+  } else {
+    stagedFont = stageEmbeddedFont();
+
+    if (!stagedFont.empty()) {
+      stagedFont.cStr();
+      fontPath = stl::StringView(stagedFont);
+    }
+  }
+
+  cx::DirectWriteTextBackend dwrite(fontPath);
 
   if (dwrite.valid()) {
     cx::setBricksTextBackend(&dwrite);

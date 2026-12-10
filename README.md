@@ -109,11 +109,11 @@ nix-shell -p "$nix_clang" --run '
 ./.build-win/app/chat.exe --headless --demo --shot=.tmp/win.bmp
 ```
 
-Windows has no "DejaVu Sans" family, so DirectWrite needs a readable TTF: set
-`CX_DWRITE_FONT` to a Windows-visible path (for example the
-`\\wsl.localhost\<distro>\…\DejaVuSans.ttf` UNC spelling of the committed
-asset) before starting the `.exe`. Without it the backend reports
-`DirectWrite unavailable` and painting degrades to the stub (tofu).
+Windows has no "DejaVu Sans" family, so DirectWrite needs a readable TTF. The
+`.exe` carries the committed font inside libmol and writes it to
+`%TEMP%\mini-llm-chat-DejaVuSans.ttf` on start, so it works with no setup.
+`CX_DWRITE_FONT` (a Windows-visible path) still overrides that staged copy, e.g.
+to point at a UNC copy inside the checkout.
 
 ## Tests
 
