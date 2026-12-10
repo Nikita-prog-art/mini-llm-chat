@@ -1,0 +1,10 @@
+#!/bin/sh
+# Build entry point: cxmol's runner, driven by this project's build.py. The
+# submodules are the dependencies, so nothing is installed globally.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+: "${CC:=clang-22}"
+: "${CXX:=clang++-22}"
+: "${AR:=llvm-ar-22}"
+export CC CXX AR
+exec python3 "$root/third_party/cxmol/dev/runner.py" --build-file "$root/build.py" "$@"

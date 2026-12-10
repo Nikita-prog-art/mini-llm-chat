@@ -1,0 +1,729 @@
+// build.py compiles only *_ut.cpp files into the test binary and libmol does
+// not carry app sources, so the implementations under test are pulled in here.
+// Exactly one test TU includes each module, keeping one copy of every symbol.
+
+#include "llm_client.h"
+#include "llm_http.h"
+
+#include <std/lib/buffer.h>
+#include <std/mem/obj_pool.h>
+#include <std/str/view.h>
+#include <std/sys/crt.h>
+#include <std/sys/plat.h>
+#include <std/thr/runable.h>
+#include <std/thr/thread.h>
+#include <std/tst/ut.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+
+using namespace stl;
+using namespace chat;
+
+namespace {
+    void sleepMs(u32 ms) {
+#if defined(_WIN32)
+        ::Sleep((DWORD)ms);
+#else
+        ::usleep((useconds_t)(ms * 1000));
+#endif
+    }
+
+    struct BodySink: public HttpSink {
+        Buffer body;
+        Buffer error;
+        u32 status = 0;
+        u32 doneCount = 0;
+
+        void onHttpBody(StringView bytes) override {
+            body.append(bytes.data(), bytes.length());
+        }
+
+        void onHttpDone(u32 code, StringView message) override {
+            status = code;
+            error.append(message.data(), message.length());
+            ++doneCount;
+        }
+
+        StringView view() const {
+            return StringView(body);
+        }
+
+        StringView message() const {
+            return StringView(error);
+        }
+    };
+
+    bool pumpUntilDone(HttpClient& client, BodySink& sink, u32 timeoutMs) {
+        const u64 deadline = monotonicNowUs() + (u64)timeoutMs * 1000;
+
+        while (monotonicNowUs() < deadline) {
+            client.pump(sink);
+
+            if (!client.active()) {
+                return sink.doneCount == 1;
+            }
+
+            sleepMs(1);
+        }
+
+        return false;
+    }
+
+    u16 bindEphemeral(int& fd) {
+        fd = stdSocket(AF_INET, SOCK_STREAM, 0);
+        STD_INSIST(fd >= 0);
+
+        int one = 1;
+        STD_INSIST(stdSetSockOpt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) == 0);
+
+        sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        STD_INSIST(stdBind(fd, (const sockaddr*)&addr, sizeof(addr)) == 0);
+        STD_INSIST(stdListen(fd, 1) == 0);
+
+        sockaddr_in bound = {};
+        socklen_t boundLen = sizeof(bound);
+#ifdef _WIN32
+        // On Windows an fd is a library descriptor, not the native SOCKET the
+        // Win32 call expects.
+        const int nativeFd = static_cast<int>(stdToNativeSocket(fd));
+#else
+        const int nativeFd = fd;
+#endif
+        STD_INSIST(::getsockname(nativeFd, (sockaddr*)&bound, &boundLen) == 0);
+
+        return ntohs(bound.sin_port);
+    }
+
+    struct ServerRun: public Runable {
+        int listenFd;
+        Buffer response;
+        size_t piece;
+
+        ServerRun(int fd, StringView bytes, size_t pieceSize)
+            : listenFd(fd)
+            , response(bytes)
+            , piece(pieceSize ? pieceSize : 1) {
+        }
+
+        int acceptWithin(u64 deadline) {
+            while (monotonicNowUs() < deadline) {
+                StdPollFD pfd{listenFd, stdPollIn, 0};
+                const int ready = stdPoll(&pfd, 1, 10);
+
+                if (ready > 0 && (pfd.revents & stdPollIn)) {
+                    sockaddr_in peer = {};
+                    socklen_t peerLen = sizeof(peer);
+
+                    return stdAccept(listenFd, (sockaddr*)&peer, &peerLen);
+                }
+            }
+
+            return -1;
+        }
+
+        void readRequest(int fd, u64 deadline) {
+            Buffer request;
+            u8 tmp[1024];
+
+            while (monotonicNowUs() < deadline) {
+                StdPollFD pfd{fd, stdPollIn, 0};
+                const int ready = stdPoll(&pfd, 1, 10);
+
+                if (ready <= 0) {
+                    continue;
+                }
+
+                const ssize_t got = stdRecv(fd, tmp, sizeof(tmp), 0);
+
+                if (got <= 0) {
+                    return;
+                }
+
+                request.append(tmp, (size_t)got);
+
+                if (StringView(request).search(u8"\r\n\r\n")) {
+                    return;
+                }
+            }
+        }
+
+        void sendResponse(int fd, u64 deadline) {
+            size_t offset = 0;
+
+            while (offset < response.used() && monotonicNowUs() < deadline) {
+                const size_t left = response.used() - offset;
+                const size_t want = left < piece ? left : piece;
+                const ssize_t sent = stdSend(fd, (const u8*)response.data() + offset, want, MSG_NOSIGNAL);
+
+                if (sent > 0) {
+                    offset += (size_t)sent;
+                    sleepMs(2);
+
+                    continue;
+                }
+
+                if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                    StdPollFD pfd{fd, stdPollOut, 0};
+                    stdPoll(&pfd, 1, 10);
+
+                    continue;
+                }
+
+                return;
+            }
+        }
+
+        void run() override {
+            const u64 deadline = monotonicNowUs() + 5000000;
+            const int fd = acceptWithin(deadline);
+
+            if (fd < 0) {
+                return;
+            }
+
+            readRequest(fd, deadline);
+            sendResponse(fd, deadline);
+            stdClose(fd);
+        }
+    };
+
+    void appendText(Buffer& out, StringView text) {
+        out.append(text.data(), text.length());
+    }
+
+    struct RunningServer {
+        struct ListenPair {
+            int fd;
+            u16 port;
+        };
+
+        ListenPair listener;
+        ObjPool::Ref pool;
+        ServerRun runnable;
+        Thread* thread;
+
+        RunningServer(StringView response, size_t piece)
+            : listener(listenOnce())
+            , pool(ObjPool::fromMemory())
+            , runnable(listener.fd, response, piece)
+            , thread(nullptr) {
+            thread = Thread::create(pool.mutPtr(), runnable);
+        }
+
+        ~RunningServer() {
+            thread->join();
+            stdClose(listener.fd);
+        }
+
+        u16 port() const {
+            return listener.port;
+        }
+
+        static ListenPair listenOnce() {
+            ListenPair pair{0, 0};
+            pair.port = bindEphemeral(pair.fd);
+
+            return pair;
+        }
+    };
+
+    Buffer makeUrl(u16 port) {
+        Buffer url;
+        appendText(url, u8"http://127.0.0.1:");
+
+        char digits[8];
+        size_t len = 0;
+        u32 value = port;
+
+        if (value == 0) {
+            digits[len++] = '0';
+        } else {
+            while (value > 0) {
+                digits[len++] = (char)('0' + (value % 10));
+                value /= 10;
+            }
+        }
+
+        while (len > 0) {
+            url.append(&digits[--len], 1);
+        }
+
+        return url;
+    }
+
+    struct LiveChatSink: public ChatSink {
+        Buffer content;
+        Buffer reasoning;
+        Buffer finish;
+        Buffer error;
+        u32 finishedCount = 0;
+        u32 errorCount = 0;
+
+        void onChatReasoning(StringView text) override {
+            reasoning.append(text.data(), text.length());
+        }
+
+        void onChatContent(StringView text) override {
+            content.append(text.data(), text.length());
+        }
+
+        void onChatFinished(StringView reason) override {
+            finish.append(reason.data(), reason.length());
+            ++finishedCount;
+        }
+
+        void onChatError(StringView message) override {
+            error.append(message.data(), message.length());
+            ++errorCount;
+        }
+    };
+
+    struct TestModelsSink: public ModelsSink {
+        Buffer body;
+        Buffer error;
+        u32 bodyCount = 0;
+        u32 errorCount = 0;
+
+        void onModelsBody(StringView json) override {
+            body.append(json.data(), json.length());
+            ++bodyCount;
+        }
+
+        void onModelsError(StringView message) override {
+            error.append(message.data(), message.length());
+            ++errorCount;
+        }
+    };
+
+    void appendNumber(Buffer& out, u64 value) {
+        char digits[24];
+        size_t len = 0;
+
+        if (value == 0) {
+            digits[len++] = '0';
+        } else {
+            while (value > 0) {
+                digits[len++] = (char)('0' + (value % 10));
+                value /= 10;
+            }
+        }
+
+        while (len > 0) {
+            out.append(&digits[--len], 1);
+        }
+    }
+
+    Buffer jsonResponse(StringView statusLine, StringView body) {
+        Buffer response;
+
+        appendText(response, statusLine);
+        appendText(response, u8"\r\nContent-Length: ");
+        appendNumber(response, body.length());
+        appendText(response, u8"\r\n\r\n");
+        response.append(body.data(), body.length());
+
+        return response;
+    }
+
+    bool pumpChatUntilDone(ChatClient& client, LiveChatSink& sink, u32 timeoutMs) {
+        const u64 deadline = monotonicNowUs() + (u64)timeoutMs * 1000;
+
+        while (monotonicNowUs() < deadline) {
+            client.pump(sink);
+
+            if (!client.active()) {
+                return true;
+            }
+
+            sleepMs(1);
+        }
+
+        return false;
+    }
+
+    bool pumpModelsUntilDone(ModelsClient& client, TestModelsSink& sink, u32 timeoutMs) {
+        const u64 deadline = monotonicNowUs() + (u64)timeoutMs * 1000;
+
+        while (monotonicNowUs() < deadline) {
+            client.pump(sink);
+
+            if (!client.active()) {
+                return true;
+            }
+
+            sleepMs(1);
+        }
+
+        return false;
+    }
+}
+
+STD_TEST_SUITE(LlmHttp) {
+    STD_TEST(ChunkedBodyIsDecodedIncrementally) {
+        Buffer response;
+        appendText(response, u8"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+        appendText(response, u8"5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\nX-Trailer: v\r\n\r\n");
+
+        RunningServer server(StringView(response), 7);
+        Buffer url = makeUrl(server.port());
+        HttpClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(u8"GET", StringView(url), u8"/stream", StringView(), error));
+        STD_INSIST(client.active());
+
+        BodySink sink;
+
+        STD_INSIST(pumpUntilDone(client, sink, 5000));
+        STD_INSIST(sink.doneCount == 1);
+        STD_INSIST(sink.status == 200);
+        STD_INSIST(sink.message().empty());
+        STD_INSIST(sink.view() == u8"hello world");
+        STD_INSIST(client.state() == HttpClient::State::Done);
+        STD_INSIST(client.bodyBytes() == 11);
+        STD_INSIST(client.status() == 200);
+    }
+
+    STD_TEST(ContentLengthBody) {
+        Buffer response;
+        appendText(response, u8"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world");
+
+        RunningServer server(StringView(response), 3);
+        Buffer url = makeUrl(server.port());
+        HttpClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(u8"GET", StringView(url), u8"/thing", StringView(), error));
+
+        BodySink sink;
+
+        STD_INSIST(pumpUntilDone(client, sink, 5000));
+        STD_INSIST(sink.doneCount == 1);
+        STD_INSIST(sink.status == 200);
+        STD_INSIST(sink.message().empty());
+        STD_INSIST(sink.view() == u8"hello world");
+    }
+
+    STD_TEST(RefusedConnectionFails) {
+        int listener = -1;
+        const u16 port = bindEphemeral(listener);
+
+        // Close the listener: the port is now refused, like a proxy that is not
+        // running. The client must fail instead of staying active forever.
+        stdClose(listener);
+
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u", (unsigned)port);
+
+        HttpClient client;
+        BodySink sink;
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(u8"GET"), StringView(url), StringView(u8"/x"), StringView(), error));
+        STD_INSIST(pumpUntilDone(client, sink, 3000));
+        STD_INSIST(sink.doneCount == 1);
+        STD_INSIST(sink.status == 0);
+        STD_INSIST(!sink.message().empty());
+    }
+
+    STD_TEST(ConnectionCloseBody) {
+        Buffer response;
+        appendText(response, u8"HTTP/1.0 200 OK\r\n\r\nclose delimited body");
+
+        RunningServer server(StringView(response), 5);
+        Buffer url = makeUrl(server.port());
+        HttpClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(u8"GET", StringView(url), u8"/close", StringView(), error));
+
+        BodySink sink;
+
+        STD_INSIST(pumpUntilDone(client, sink, 5000));
+        STD_INSIST(sink.doneCount == 1);
+        STD_INSIST(sink.status == 200);
+        STD_INSIST(sink.message().empty());
+        STD_INSIST(sink.view() == u8"close delimited body");
+    }
+
+    STD_TEST(ErrorStatusDeliversBody) {
+        Buffer response;
+        appendText(response, u8"HTTP/1.1 400 Bad Request\r\nContent-Length: 27\r\n\r\n{\"error\":{\"message\":\"bad\"}}");
+
+        RunningServer server(StringView(response), 4);
+        Buffer url = makeUrl(server.port());
+        HttpClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(u8"POST", StringView(url), u8"/v1/chat/completions", u8"{}", error));
+
+        BodySink sink;
+
+        STD_INSIST(pumpUntilDone(client, sink, 5000));
+        STD_INSIST(sink.doneCount == 1);
+        STD_INSIST(sink.status == 400);
+        STD_INSIST(sink.message().empty());
+        STD_INSIST(sink.view() == u8"{\"error\":{\"message\":\"bad\"}}");
+    }
+
+    STD_TEST(TruncatedContentLengthIsAnError) {
+        Buffer response;
+        appendText(response, u8"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort");
+
+        RunningServer server(StringView(response), 4);
+        Buffer url = makeUrl(server.port());
+        HttpClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(u8"GET", StringView(url), u8"/truncated", StringView(), error));
+
+        BodySink sink;
+
+        STD_INSIST(pumpUntilDone(client, sink, 5000));
+        STD_INSIST(sink.doneCount == 1);
+        STD_INSIST(sink.status == 200);
+        STD_INSIST(!sink.message().empty());
+        STD_INSIST(sink.view() == u8"short");
+    }
+
+    STD_TEST(TruncatedChunkedIsAnError) {
+        Buffer response;
+        appendText(response, u8"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel");
+
+        RunningServer server(StringView(response), 4);
+        Buffer url = makeUrl(server.port());
+        HttpClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(u8"GET", StringView(url), u8"/truncated-chunked", StringView(), error));
+
+        BodySink sink;
+
+        STD_INSIST(pumpUntilDone(client, sink, 5000));
+        STD_INSIST(sink.doneCount == 1);
+        STD_INSIST(!sink.message().empty());
+    }
+
+    STD_TEST(RejectsInvalidUrls) {
+        HttpClient client;
+        Buffer error;
+
+        STD_INSIST(!client.start(u8"GET", u8"https://127.0.0.1:8787", u8"/v1/models", StringView(), error));
+        STD_INSIST(!error.empty());
+
+        STD_INSIST(!client.start(u8"GET", u8"http://", u8"/v1/models", StringView(), error));
+        STD_INSIST(!error.empty());
+
+        STD_INSIST(!client.start(u8"GET", u8"http://127.0.0.1:notaport", u8"/v1/models", StringView(), error));
+        STD_INSIST(!error.empty());
+
+        STD_INSIST(!client.start(u8"GET", u8"http://127.0.0.1:99999", u8"/v1/models", StringView(), error));
+        STD_INSIST(!error.empty());
+        STD_INSIST(!client.active());
+    }
+
+    STD_TEST(ConnectionRefusedIsReported) {
+        int probeFd = -1;
+        const u16 port = bindEphemeral(probeFd);
+        stdClose(probeFd);
+
+        Buffer url = makeUrl(port);
+        HttpClient client;
+        Buffer error;
+
+        const bool started = client.start(u8"GET", StringView(url), u8"/v1/models", StringView(), error);
+
+        if (!started) {
+            STD_INSIST(!error.empty());
+            STD_INSIST(client.state() == HttpClient::State::Idle);
+
+            return;
+        }
+
+        BodySink sink;
+
+        STD_INSIST(pumpUntilDone(client, sink, 3000));
+        STD_INSIST(sink.doneCount == 1);
+        STD_INSIST(sink.status == 0);
+        STD_INSIST(!sink.message().empty());
+        STD_INSIST(client.state() == HttpClient::State::Failed);
+    }
+
+    STD_TEST(CancelStopsFurtherCallbacks) {
+        Buffer response;
+        appendText(response, u8"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world");
+
+        RunningServer server(StringView(response), 4);
+        Buffer url = makeUrl(server.port());
+        HttpClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(u8"GET", StringView(url), u8"/cancel", StringView(), error));
+
+        BodySink sink;
+
+        client.cancel();
+        STD_INSIST(!client.active());
+        STD_INSIST(client.state() == HttpClient::State::Idle);
+
+        client.pump(sink);
+
+        STD_INSIST(sink.doneCount == 0);
+        STD_INSIST(sink.body.empty());
+    }
+
+    STD_TEST(LiveSafeproxyStream) {
+        if (!::getenv("CHAT_LLM_TEST")) {
+            return;
+        }
+
+        WireMessage message{StringView(u8"user"), StringView(u8"Reply with exactly: pong")};
+        ChatClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(u8"http://127.0.0.1:8787", u8"deepseek-v4.1-flash", StringView(), &message, 1, error));
+
+        LiveChatSink sink;
+        const u64 deadline = monotonicNowUs() + 90000000ull;
+
+        while (monotonicNowUs() < deadline) {
+            client.pump(sink);
+
+            if (!client.active()) {
+                break;
+            }
+
+            sleepMs(2);
+        }
+
+        printf("[live] status=%u reasoning=%.*s content=%.*s finish=%.*s error=%.*s\n", client.status(), (int)sink.reasoning.used(), (const char*)sink.reasoning.data(), (int)sink.content.used(), (const char*)sink.content.data(), (int)sink.finish.used(), (const char*)sink.finish.data(), (int)sink.error.used(), (const char*)sink.error.data());
+        fflush(stdout);
+
+        STD_INSIST(sink.errorCount == 0);
+        STD_INSIST(sink.finishedCount == 1);
+        STD_INSIST(!sink.content.empty());
+    }
+
+    STD_TEST(ChatStreamsDeltas) {
+        Buffer body;
+
+        appendText(body, u8"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think \"}}]}\n\n");
+        appendText(body, u8"data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n");
+        appendText(body, u8"data: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}\n\n");
+        appendText(body, u8"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n");
+        appendText(body, u8"data: [DONE]\n\n");
+
+        Buffer response = jsonResponse(u8"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream", StringView(body));
+
+        RunningServer server(StringView(response), 13);
+        Buffer url = makeUrl(server.port());
+
+        appendText(url, u8"/v1");
+
+        WireMessage message{StringView(u8"user"), StringView(u8"hi")};
+        ChatClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(url), u8"deepseek-v4.1-flash", u8"be nice", &message, 1, error));
+
+        LiveChatSink sink;
+
+        STD_INSIST(pumpChatUntilDone(client, sink, 5000));
+        STD_INSIST(sink.errorCount == 0);
+        STD_INSIST(sink.finishedCount == 1);
+        STD_INSIST(StringView(sink.reasoning) == u8"think ");
+        STD_INSIST(StringView(sink.content) == u8"hello");
+        STD_INSIST(StringView(sink.finish) == u8"stop");
+        STD_INSIST(client.status() == 200);
+    }
+
+    STD_TEST(ChatErrorBodyIsReported) {
+        const StringView body = u8"{\"error\":{\"message\":\"no such model\"}}";
+        Buffer response = jsonResponse(u8"HTTP/1.1 404 Not Found", body);
+
+        RunningServer server(StringView(response), 9);
+        Buffer url = makeUrl(server.port());
+
+        WireMessage message{StringView(u8"user"), StringView(u8"hi")};
+        ChatClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(url), u8"nope", StringView(), &message, 1, error));
+
+        LiveChatSink sink;
+
+        STD_INSIST(pumpChatUntilDone(client, sink, 5000));
+        STD_INSIST(sink.errorCount == 1);
+        STD_INSIST(sink.finishedCount == 0);
+        STD_INSIST(StringView(sink.error) == u8"no such model");
+        STD_INSIST(client.status() == 404);
+    }
+
+    STD_TEST(ChatGarbageStreamIsReported) {
+        Buffer body;
+
+        appendText(body, u8"data: not-json\n\ndata: [DONE]\n\n");
+
+        Buffer response = jsonResponse(u8"HTTP/1.1 200 OK", StringView(body));
+
+        RunningServer server(StringView(response), 11);
+        Buffer url = makeUrl(server.port());
+
+        WireMessage message{StringView(u8"user"), StringView(u8"hi")};
+        ChatClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(url), u8"m", StringView(), &message, 1, error));
+
+        LiveChatSink sink;
+
+        STD_INSIST(pumpChatUntilDone(client, sink, 5000));
+        STD_INSIST(sink.errorCount == 1);
+        STD_INSIST(sink.finishedCount == 0);
+        STD_INSIST(!sink.error.empty());
+    }
+
+    STD_TEST(ModelsListBody) {
+        const StringView body = u8"{\"data\":[{\"id\":\"deepseek-v4.1-flash\"}]}";
+        Buffer response = jsonResponse(u8"HTTP/1.1 200 OK", body);
+
+        RunningServer server(StringView(response), 5);
+        Buffer url = makeUrl(server.port());
+
+        ModelsClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(url), error));
+
+        TestModelsSink sink;
+
+        STD_INSIST(pumpModelsUntilDone(client, sink, 5000));
+        STD_INSIST(sink.errorCount == 0);
+        STD_INSIST(sink.bodyCount == 1);
+        STD_INSIST(StringView(sink.body) == body);
+    }
+
+    STD_TEST(ModelsErrorIsReported) {
+        const StringView body = u8"{\"error\":\"nope\"}";
+        Buffer response = jsonResponse(u8"HTTP/1.1 500 Internal Server Error", body);
+
+        RunningServer server(StringView(response), 5);
+        Buffer url = makeUrl(server.port());
+
+        ModelsClient client;
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(url), error));
+
+        TestModelsSink sink;
+
+        STD_INSIST(pumpModelsUntilDone(client, sink, 5000));
+        STD_INSIST(sink.errorCount == 1);
+        STD_INSIST(sink.bodyCount == 0);
+        STD_INSIST(StringView(sink.error) == u8"nope");
+    }
+}

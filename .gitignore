@@ -1,0 +1,10 @@
+/AGENTS.md
+/.tmp/
+/.build/
+/.build-*/
+
+# the build publishes the app and the test binary at the repository root
+/chat
+/test
+/libmol
+/libchat

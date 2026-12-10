@@ -1,0 +1,471 @@
+#include <app/chat/app.h>
+
+#include <mol/bricks/theme.h>
+
+#include <stdio.h>
+
+namespace chatapp {
+ChatApp::ChatApp(cx::ViewRoot &root, stl::StringView baseUrl,
+                 stl::StringView statePath)
+    : root_(root), baseUrl_(baseUrl), statePath_(statePath),
+      modelsPool_(stl::ObjPool::fromMemory()) {
+  // Load the saved document next to the running program; the path is a
+  // parameter so tests and screenshots use a throwaway state.
+  if (!statePath_.empty()) {
+    (void)store_.load(stl::StringView(statePath_));
+  }
+}
+
+ChatApp::~ChatApp() = default;
+
+void ChatApp::build() {
+  ui_ = root_.make<chatui::ChatRoot>();
+  ui_->build(root_, this);
+  root_.setRoot(ui_);
+  ui_->main()->focusInput();
+  uiRevision_ = 0;
+
+  sync();
+  startModels();
+  setStatus(stl::StringView(u8"Ready"), false);
+  save();
+}
+
+chat::ChatStore &ChatApp::store() noexcept { return store_; }
+
+cx::ViewRoot &ChatApp::viewRoot() noexcept { return root_; }
+
+chatui::ChatRoot *ChatApp::ui() const noexcept { return ui_; }
+
+stl::StringView ChatApp::statePath() const noexcept {
+  return stl::StringView(statePath_);
+}
+
+stl::StringView ChatApp::baseUrl() const noexcept {
+  return stl::StringView(baseUrl_);
+}
+
+stl::StringView ChatApp::statusText() const noexcept {
+  return stl::StringView(statusText_);
+}
+
+bool ChatApp::chatRequestActive() const noexcept {
+  return chatClient_.active();
+}
+
+bool ChatApp::modelsRequestActive() const noexcept {
+  return modelsClient_.active();
+}
+
+bool ChatApp::busy() const noexcept {
+  return chatClient_.active() || modelsClient_.active();
+}
+
+void ChatApp::pump() {
+  if (modelsClient_.active()) {
+    modelsClient_.pump(*this);
+  }
+  if (chatClient_.active()) {
+    chatClient_.pump(*this);
+  }
+}
+
+void ChatApp::sync() {
+  if (ui_ == nullptr) {
+    return;
+  }
+
+  const u64 revision = store_.revision();
+
+  if (revision != uiRevision_) {
+    ui_->sidebar()->sync();
+    ui_->main()->sync(store_, settingsVisible_);
+    uiRevision_ = revision;
+  } else {
+    // The model list is not covered by the store revision: sidebar::sync
+    // is a cheap revision check internally.
+    ui_->sidebar()->sync();
+  }
+
+  if (streaming_ && streamingMessage_ != nullptr) {
+    ui_->main()->syncLive(store_);
+  }
+}
+
+void ChatApp::startModels() {
+  stl::Buffer error;
+
+  if (!modelsClient_.start(stl::StringView(baseUrl_), error)) {
+    ui_->sidebar()->setStatus(stl::StringView(error));
+    return;
+  }
+
+  setStatus(stl::StringView(u8"Loading models..."), false);
+}
+
+void ChatApp::parseModels(stl::StringView json) {
+  chat::JsonDoc doc(json);
+
+  if (!doc.ok()) {
+    setStatus(stl::StringView(u8"Model list: invalid JSON"), true);
+    return;
+  }
+
+  chat::JsonNode const *data = doc.get(stl::StringView(u8"data"));
+
+  if (data == nullptr || data->type() != chat::JsonType::Array) {
+    setStatus(stl::StringView(u8"Model list: no data array"), true);
+    return;
+  }
+
+  modelsPool_ = stl::ObjPool::fromMemory();
+  models_.clear();
+
+  for (u32 i = 0; i < data->size(); ++i) {
+    chat::JsonNode const *item = data->at(i);
+
+    if (item == nullptr || item->type() != chat::JsonType::Object) {
+      continue;
+    }
+
+    chat::JsonNode const *id = item->member(stl::StringView(u8"id"));
+
+    if (id != nullptr && id->type() == chat::JsonType::String &&
+        !id->string().empty()) {
+      models_.pushBack(modelsPool_->intern(id->string()));
+    }
+  }
+
+  ui_->sidebar()->setModels(models_.data(), models_.length());
+  ui_->sidebar()->sync();
+
+  char summary[64];
+  const int length =
+      snprintf(summary, sizeof(summary), "%zu models", models_.length());
+
+  setStatus(stl::StringView(reinterpret_cast<const u8 *>(summary),
+                            static_cast<size_t>(length > 0 ? length : 0)),
+            false);
+}
+
+void ChatApp::onModelsBody(stl::StringView json) { parseModels(json); }
+
+void ChatApp::onModelsError(stl::StringView message) {
+  stl::Buffer text;
+
+  text.append(u8"Model list: ", 12);
+  text.append(message.data(), message.length());
+  setStatus(stl::StringView(text), true);
+  ui_->sidebar()->setStatus(stl::StringView(text));
+}
+
+void ChatApp::onChatReasoning(stl::StringView text) {
+  if (streamingMessage_ == nullptr) {
+    return;
+  }
+
+  store_.appendReasoning(streamingMessage_, text);
+}
+
+void ChatApp::onChatContent(stl::StringView text) {
+  if (streamingMessage_ == nullptr) {
+    return;
+  }
+
+  store_.appendContent(streamingMessage_, text);
+}
+
+void ChatApp::onChatFinished(stl::StringView finishReason) {
+  (void)finishReason;
+  finishStreaming(stl::StringView(u8"Done"), false);
+}
+
+void ChatApp::onChatError(stl::StringView message) {
+  if (streamingMessage_ != nullptr && streamingMessage_->text.empty()) {
+    stl::Buffer text;
+
+    text.append(u8"[request failed] ", 17);
+    text.append(message.data(), message.length());
+    store_.appendContent(streamingMessage_, stl::StringView(text));
+  }
+
+  stl::Buffer status;
+
+  status.append(u8"Error: ", 7);
+  status.append(message.data(), message.length());
+  finishStreaming(stl::StringView(status), true);
+}
+
+void ChatApp::finishStreaming(stl::StringView status, bool error) {
+  if (!streaming_ && streamingMessage_ == nullptr) {
+    return;
+  }
+
+  const bool hadMessage = streamingMessage_ != nullptr;
+
+  streaming_ = false;
+  streamingMessage_ = nullptr;
+
+  if (ui_ != nullptr) {
+    ui_->main()->setStreaming(false);
+    ui_->main()->focusInput();
+
+    if (hadMessage) {
+      ui_->main()->syncLive(store_);
+    }
+    setStatus(status, error);
+  }
+
+  save();
+}
+
+void ChatApp::setStatus(stl::StringView text, bool error) {
+  statusText_ = stl::Buffer(text);
+  statusError_ = error;
+
+  if (ui_ != nullptr) {
+    ui_->main()->setStatus(stl::StringView(statusText_), statusError_);
+  }
+}
+
+void ChatApp::forceSync() {
+  uiRevision_ = 0;
+  sync();
+}
+
+void ChatApp::save() {
+  if (statePath_.empty()) {
+    return;
+  }
+
+  (void)store_.save(stl::StringView(statePath_));
+}
+
+void ChatApp::newChat() {
+  if (streaming_) {
+    stop();
+  }
+
+  store_.createChat();
+  save();
+  forceSync();
+
+  if (ui_ != nullptr) {
+    ui_->main()->focusInput();
+  }
+}
+
+void ChatApp::selectChat(chat::Conversation *conversation) {
+  if (conversation == nullptr) {
+    return;
+  }
+
+  if (streaming_) {
+    stop();
+  }
+
+  for (u32 i = 0; i < store_.count(); ++i) {
+    if (store_.at(i) == conversation) {
+      store_.selectChat(i);
+      break;
+    }
+  }
+
+  save();
+  forceSync();
+}
+
+void ChatApp::deleteChat(chat::Conversation *conversation) {
+  if (conversation == nullptr) {
+    return;
+  }
+
+  if (streaming_) {
+    stop();
+  }
+
+  for (u32 i = 0; i < store_.count(); ++i) {
+    if (store_.at(i) == conversation) {
+      store_.deleteChat(i);
+      break;
+    }
+  }
+
+  save();
+  forceSync();
+}
+
+void ChatApp::selectModel(stl::StringView model) {
+  store_.setModel(model);
+  save();
+  forceSync();
+}
+
+bool ChatApp::isActiveChat(
+    chat::Conversation const *conversation) const noexcept {
+  return conversation != nullptr && store_.activeConversation() == conversation;
+}
+
+bool ChatApp::isActiveModel(stl::StringView model) const noexcept {
+  return stl::StringView(store_.model()) == model;
+}
+
+void ChatApp::toggleSettings() {
+  settingsVisible_ = !settingsVisible_;
+
+  if (ui_ != nullptr) {
+    ui_->main()->sync(store_, settingsVisible_);
+    uiRevision_ = store_.revision();
+  }
+}
+
+void ChatApp::clearChat() {
+  if (streaming_) {
+    stop();
+  }
+
+  store_.clearMessages(store_.active());
+  save();
+  forceSync();
+}
+
+void ChatApp::submit() {
+  if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+    return;
+  }
+
+  chatui::MainPane *main = ui_->main();
+  cx::TextArea *input = main->input();
+
+  if (input == nullptr) {
+    return;
+  }
+
+  const cx::StringView text = input->Value();
+
+  if (text.stripSpace().empty()) {
+    return;
+  }
+
+  store_.addMessage(store_.active(), chat::Role::User, text);
+  input->setValue(cx::StringView());
+
+  streamingMessage_ = store_.addMessage(store_.active(), chat::Role::Assistant,
+                                        stl::StringView(u8""));
+
+  // Everything the conversation holds before the placeholder, with system
+  // turns included in order; the system prompt is a separate request field.
+  stl::Vector<chat::WireMessage> wire;
+  chat::Conversation const *conversation = store_.activeConversation();
+
+  if (conversation != nullptr) {
+    for (size_t i = 0; i + 1 < conversation->messages.length(); ++i) {
+      chat::Message const *message = conversation->messages[i];
+
+      if (message->text.empty()) {
+        continue;
+      }
+
+      wire.pushBack(chat::WireMessage{chat::roleName(message->role),
+                                      stl::StringView(message->text)});
+    }
+  }
+
+  stl::Buffer error;
+
+  if (!chatClient_.start(stl::StringView(baseUrl_), store_.model(),
+                         store_.systemPrompt(), wire.data(), wire.length(),
+                         error)) {
+    stl::Buffer text2;
+
+    text2.append(u8"[request failed] ", 17);
+    text2.append(error.data(), error.length());
+    store_.appendContent(streamingMessage_, stl::StringView(text2));
+    finishStreaming(stl::StringView(u8"Request failed"), true);
+    forceSync();
+    return;
+  }
+
+  streaming_ = true;
+  main->setStreaming(true);
+  setStatus(stl::StringView(u8"Waiting for the first token..."), false);
+  save();
+  forceSync();
+}
+
+void ChatApp::stop() {
+  if (!streaming_) {
+    return;
+  }
+
+  if (chatClient_.active()) {
+    chatClient_.cancel();
+  }
+
+  finishStreaming(stl::StringView(u8"Stopped"), false);
+}
+
+void ChatApp::applySettings(stl::StringView title,
+                            stl::StringView systemPrompt) {
+  store_.renameChat(store_.active(), title);
+  store_.setSystemPrompt(systemPrompt);
+  settingsVisible_ = false;
+
+  if (ui_ != nullptr) {
+    ui_->main()->sync(store_, settingsVisible_);
+    uiRevision_ = store_.revision();
+  }
+
+  save();
+}
+
+void ChatApp::seedDemo() {
+  store_.clearMessages(0);
+  store_.renameChat(0, stl::StringView(u8"TCP vs UDP"));
+
+  store_.addMessage(
+      0, chat::Role::User,
+      stl::StringView(
+          u8"Привет! Объясни в двух абзацах, чем отличается TCP от UDP."));
+  chat::Message *answer =
+      store_.addMessage(0, chat::Role::Assistant, stl::StringView(u8""));
+  store_.appendReasoning(
+      answer, stl::StringView(u8"Нужно коротко: надёжность против скорости, "
+                              u8"порядок, установка соединения."));
+  store_.appendContent(
+      answer,
+      stl::StringView(
+          u8"TCP — это надёжный поток байт: он устанавливает соединение "
+          u8"(handshake), подтверждает доставку, сохраняет порядок и повторяет "
+          u8"потерянные сегменты. Цена — задержки, служебный трафик и "
+          u8"состояние соединения на обоих концах.\n\n"));
+  store_.appendContent(
+      answer,
+      stl::StringView(
+          u8"UDP — это датаграммы без гарантий: порядок и доставку никто не "
+          u8"обещает, зато нет handshake и повторов. Его берут для DNS, игр, "
+          u8"видео и QUIC, где приложение само решает, что делать с потерей."));
+
+  store_.createChat();
+  store_.renameChat(1, stl::StringView(u8"План рефакторинга"));
+  store_.addMessage(
+      1, chat::Role::User,
+      stl::StringView(u8"Предложи план рефакторинга модуля на 1200 строк."));
+  chat::Message *answer2 =
+      store_.addMessage(1, chat::Role::Assistant, stl::StringView(u8""));
+  store_.appendReasoning(
+      answer2,
+      stl::StringView(
+          u8"Сначала тесты, потом выделение швов, потом перенос кода."));
+  store_.appendContent(
+      answer2,
+      stl::StringView(
+          u8"1. Зафиксировать поведение тестами на публичных входах.\n2. "
+          u8"Выделить швы: чистые функции, ввод-вывод, состояние.\n3. Вынести "
+          u8"слои в отдельные единицы трансляции без смены API.\n4. Удалить "
+          u8"мёртвый код и дубли, прогнать тесты после каждого шага."));
+
+  store_.selectChat(0);
+  forceSync();
+}
+} // namespace chatapp

@@ -1,0 +1,141 @@
+#pragma once
+
+// The chat document: conversations, messages, the selected model and the system
+// prompt, plus the JSON persistence format the desktop app saves to disk.
+//
+// Ownership is the cxmol/stdwin model: one stl::ObjPool owns every conversation
+// and message, and the store keeps plain pointer vectors into it, so appending
+// a message allocates exactly one pool block and a conversation list is one
+// flat array. Text is owned by the message (stl::Buffer), never borrowed from a
+// view.
+//
+// The store is UI agnostic: it knows nothing about cxmol, hosts, HTTP or the
+// frame loop, so the persistence and streaming paths are unit tested headless.
+
+#include <app/chat/json.h>
+
+#include <std/lib/buffer.h>
+#include <std/lib/vector.h>
+#include <std/mem/obj_pool.h>
+#include <std/str/view.h>
+#include <std/sys/types.h>
+
+namespace chat {
+enum class Role : u8 {
+  System = 0,
+  User,
+  Assistant,
+};
+
+stl::StringView roleName(Role role) noexcept;
+Role roleFromName(stl::StringView name) noexcept;
+
+struct Message {
+  Role role = Role::User;
+  // Owned UTF-8 answer/input. A streaming assistant message grows this
+  // buffer delta by delta; the view reads it every frame.
+  stl::Buffer text{};
+  // Reasoning tokens of a reasoning model, in their own buffer so the UI can
+  // paint them muted or hide them behind a toggle.
+  stl::Buffer reasoning{};
+};
+
+struct Conversation {
+  stl::Buffer title{};
+  stl::Vector<Message *> messages{};
+};
+
+class ChatStore {
+public:
+  // Default model when a fresh store is created (and a fallback when a
+  // saved value is missing). safeproxy routes it to the DeepSeek upstream.
+  static stl::StringView defaultModel() noexcept;
+
+  ChatStore();
+  ~ChatStore();
+
+  ChatStore(const ChatStore &) = delete;
+  ChatStore &operator=(const ChatStore &) = delete;
+
+  // ---- settings -------------------------------------------------------
+  stl::StringView model() const noexcept;
+  void setModel(stl::StringView model);
+
+  stl::StringView systemPrompt() const noexcept;
+  void setSystemPrompt(stl::StringView text);
+
+  // ---- conversations ---------------------------------------------------
+  u32 count() const noexcept;
+  Conversation *at(u32 index) noexcept;
+  Conversation const *at(u32 index) const noexcept;
+
+  u32 active() const noexcept;
+  Conversation *activeConversation() noexcept;
+  Conversation const *activeConversation() const noexcept;
+
+  void selectChat(u32 index);
+
+  // Appends an empty conversation titled "New chat", selects it and bumps
+  // the revision. Never fails while the pool can allocate.
+  Conversation *createChat();
+
+  // Removes the conversation at `index`; the pool keeps the memory until
+  // the store dies. A store always keeps at least one conversation: deleting
+  // the last one replaces it with a fresh empty chat.
+  void deleteChat(u32 index);
+
+  void renameChat(u32 index, stl::StringView title);
+
+  // ---- messages --------------------------------------------------------
+  Message *addMessage(u32 chatIndex, Role role, stl::StringView text);
+
+  // Streaming append: grows the message text/reasoning in place. Does not
+  // bump the structural revision (the live view updates from the buffer).
+  Message *appendContent(Message *message, stl::StringView text);
+  Message *appendReasoning(Message *message, stl::StringView text);
+
+  // Drops every message of a conversation (and its auto title).
+  void clearMessages(u32 chatIndex);
+
+  Message *lastMessage(u32 chatIndex) noexcept;
+
+  // Sets the title from the first line of `text` when the conversation has
+  // no title yet; returns whether it changed.
+  bool autoTitle(u32 chatIndex, stl::StringView text);
+
+  // ---- persistence -----------------------------------------------------
+  // $CHAT_STATE_PATH, else $XDG_DATA_HOME/mini-llm-chat/state.json, else
+  // $HOME/.local/share/mini-llm-chat/state.json; %APPDATA% on Windows.
+  static stl::Buffer defaultPath();
+
+  // Parses a saved document. A missing file, invalid JSON or a document
+  // without conversations leaves a fresh single-chat store and returns
+  // false; a partially valid document keeps what it could parse.
+  bool load(stl::StringView path);
+
+  // Serializes the whole document and writes it atomically (write to
+  // "<path>.tmp", then rename). Creates the parent directory when missing.
+  bool save(stl::StringView path) const;
+
+  // Serializes without touching the filesystem (tests and diagnostics).
+  void serialize(stl::Buffer &out) const;
+
+  // ---- change tracking --------------------------------------------------
+  // Structural changes only: chat list, message count, title, model and
+  // system prompt. A view synchronizes its tree when this number changes.
+  u64 revision() const noexcept;
+  void touch() noexcept;
+
+private:
+  Conversation *createChatInternal(stl::StringView title);
+  void ensureChat();
+  void bump() noexcept;
+
+  stl::ObjPool::Ref pool_;
+  stl::Vector<Conversation *> chats_{};
+  stl::Buffer model_{};
+  stl::Buffer systemPrompt_{};
+  u32 active_ = 0;
+  u64 revision_ = 1;
+};
+} // namespace chat

@@ -1,0 +1,207 @@
+#include <app/chat/store.h>
+
+// build.py compiles only *_ut.cpp files into the test binary.
+
+#include <std/str/view.h>
+#include <std/tst/ut.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+
+using namespace stl;
+
+namespace {
+// POSIX setenv/unsetenv do not exist in a mingw build; _putenv_s is the
+// Windows spelling of the same thing (an empty value removes the variable).
+void setEnv(const char *name, const char *value) {
+#ifdef _WIN32
+  _putenv_s(name, value != nullptr ? value : "");
+#else
+  if (value != nullptr) {
+    setenv(name, value, 1);
+  } else {
+    unsetenv(name);
+  }
+#endif
+}
+} // namespace
+
+STD_TEST_SUITE(ChatStore) {
+  STD_TEST(StartsWithOneEmptyChat) {
+    chat::ChatStore store;
+
+    STD_INSIST(store.count() == 1);
+    STD_INSIST(store.active() == 0);
+    STD_INSIST(store.activeConversation() != nullptr);
+    STD_INSIST(store.activeConversation()->messages.empty());
+    STD_INSIST(StringView(store.model()) == chat::ChatStore::defaultModel());
+  }
+
+  STD_TEST(AddsMessagesAndAutoTitle) {
+    chat::ChatStore store;
+    chat::Message *user = store.addMessage(0, chat::Role::User,
+                                           StringView(u8"Hello\nsecond line"));
+    chat::Message *assistant =
+        store.addMessage(0, chat::Role::Assistant, StringView(u8"Hi"));
+
+    STD_INSIST(user != nullptr);
+    STD_INSIST(assistant != nullptr);
+    STD_INSIST(store.activeConversation()->messages.length() == 2);
+    STD_INSIST(StringView(store.activeConversation()->title) ==
+               StringView(u8"Hello"));
+    STD_INSIST(StringView(user->text) == StringView(u8"Hello\nsecond line"));
+  }
+
+  STD_TEST(StreamingAppendGrowsInPlace) {
+    chat::ChatStore store;
+    chat::Message *message =
+        store.addMessage(0, chat::Role::Assistant, StringView(u8""));
+
+    store.appendContent(message, StringView(u8"Hel"));
+    store.appendContent(message, StringView(u8"lo"));
+    store.appendReasoning(message, StringView(u8"thinking"));
+
+    STD_INSIST(StringView(message->text) == StringView(u8"Hello"));
+    STD_INSIST(StringView(message->reasoning) == StringView(u8"thinking"));
+    STD_INSIST(store.activeConversation()->messages.length() == 1);
+  }
+
+  STD_TEST(CreateAndSelectChats) {
+    chat::ChatStore store;
+    chat::Conversation *second = store.createChat();
+
+    STD_INSIST(store.count() == 2);
+    STD_INSIST(store.active() == 1);
+    STD_INSIST(store.activeConversation() == second);
+
+    store.selectChat(0);
+    STD_INSIST(store.active() == 0);
+  }
+
+  STD_TEST(DeleteChatKeepsStoreUsable) {
+    chat::ChatStore store;
+
+    store.createChat();
+    store.createChat();
+    store.addMessage(2, chat::Role::User, StringView(u8"third"));
+
+    store.deleteChat(2);
+    STD_INSIST(store.count() == 2);
+    STD_INSIST(store.active() < store.count());
+
+    store.deleteChat(0);
+    store.deleteChat(0);
+    STD_INSIST(store.count() == 1);
+    STD_INSIST(store.active() == 0);
+    STD_INSIST(store.activeConversation()->messages.empty());
+  }
+
+  STD_TEST(RenameRejectsEmptyTitle) {
+    chat::ChatStore store;
+
+    store.renameChat(0, StringView(u8"My chat"));
+    STD_INSIST(StringView(store.activeConversation()->title) ==
+               StringView(u8"My chat"));
+
+    store.renameChat(0, StringView(u8"   "));
+    STD_INSIST(StringView(store.activeConversation()->title) ==
+               StringView(u8"New chat"));
+  }
+
+  STD_TEST(RevisionTracksStructure) {
+    chat::ChatStore store;
+    const u64 base = store.revision();
+
+    store.addMessage(0, chat::Role::User, StringView(u8"one"));
+    STD_INSIST(store.revision() > base);
+
+    const u64 afterMessage = store.revision();
+
+    store.setModel(StringView(u8"deepseek-v4-pro"));
+    STD_INSIST(store.revision() > afterMessage);
+
+    const u64 afterModel = store.revision();
+
+    // Setting the same value is not a change.
+    store.setModel(StringView(u8"deepseek-v4-pro"));
+    STD_INSIST(store.revision() == afterModel);
+  }
+
+  STD_TEST(SerializesAndLoadsRoundTrip) {
+    const stl::StringView path(u8".tmp/store_ut.json");
+    chat::ChatStore store;
+
+    store.setModel(StringView(u8"deepseek-v4-pro"));
+    store.setSystemPrompt(StringView(u8"be terse\nplease"));
+    store.addMessage(0, chat::Role::User,
+                     StringView(u8"hi \"quoted\" \\ backslash"));
+    chat::Message *assistant =
+        store.addMessage(0, chat::Role::Assistant, StringView(u8"answer"));
+    store.appendReasoning(assistant, StringView(u8"because"));
+    store.createChat();
+    store.addMessage(1, chat::Role::User, StringView(u8"second chat"));
+    store.selectChat(0);
+    store.renameChat(0, StringView(u8"first chat"));
+
+    STD_INSIST(store.save(path));
+
+    chat::ChatStore loaded;
+
+    STD_INSIST(loaded.load(path));
+    STD_INSIST(StringView(loaded.model()) == StringView(u8"deepseek-v4-pro"));
+    STD_INSIST(StringView(loaded.systemPrompt()) ==
+               StringView(u8"be terse\nplease"));
+    STD_INSIST(loaded.count() == 2);
+    STD_INSIST(loaded.active() == 0);
+    STD_INSIST(StringView(loaded.at(0)->title) == StringView(u8"first chat"));
+    STD_INSIST(loaded.at(0)->messages.length() == 2);
+    STD_INSIST(StringView(loaded.at(0)->messages[0]->text) ==
+               StringView(u8"hi \"quoted\" \\ backslash"));
+    STD_INSIST(loaded.at(0)->messages[1]->role == chat::Role::Assistant);
+    STD_INSIST(StringView(loaded.at(0)->messages[1]->reasoning) ==
+               StringView(u8"because"));
+    STD_INSIST(StringView(loaded.at(1)->title) == StringView(u8"second chat"));
+
+    remove(".tmp/store_ut.json");
+  }
+
+  STD_TEST(LoadMissingFileFails) {
+    chat::ChatStore store;
+
+    STD_INSIST(!store.load(StringView(u8".tmp/definitely-missing-state.json")));
+    STD_INSIST(store.count() == 1);
+  }
+
+  STD_TEST(LoadGarbageFileKeepsDefaults) {
+    const stl::StringView path(u8".tmp/store_ut_garbage.json");
+    FILE *file = fopen(".tmp/store_ut_garbage.json", "wb");
+
+    STD_INSIST(file != nullptr);
+    fputs("not json at all {", file);
+    fclose(file);
+
+    chat::ChatStore store;
+
+    STD_INSIST(!store.load(path));
+    STD_INSIST(store.count() == 1);
+    STD_INSIST(StringView(store.model()) == chat::ChatStore::defaultModel());
+
+    remove(".tmp/store_ut_garbage.json");
+  }
+
+  STD_TEST(DefaultPathHonoursEnvOverride) {
+    const char *previous = getenv("CHAT_STATE_PATH");
+
+    setEnv("CHAT_STATE_PATH", "/tmp/custom/state.json");
+
+    const StringView path(chat::ChatStore::defaultPath());
+
+    STD_INSIST(path == StringView(u8"/tmp/custom/state.json"));
+
+    if (previous != nullptr) {
+      setEnv("CHAT_STATE_PATH", previous);
+    } else {
+      setEnv("CHAT_STATE_PATH", nullptr);
+    }
+  }
+}

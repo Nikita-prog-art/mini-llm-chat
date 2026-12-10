@@ -1,0 +1,3 @@
+[submodule "third_party/cxmol"]
+	path = third_party/cxmol
+	url = git@github.com:Nikita-prog-art/cxmol.git

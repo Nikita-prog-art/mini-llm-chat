@@ -1,2 +1,198 @@
 # mini-llm-chat
-mini-llm-chat
+
+A desktop chat client for an OpenAI-compatible LLM, written in C++26 on top of
+[cxmol](https://github.com/Nikita-prog-art/cxmol) (widgets, text, hosts) and
+[stdwin](https://github.com/Nikita-prog-art/stdwin) (the standard library).
+It talks to a local [safeproxy](~/projects/safeproxy) at
+`http://127.0.0.1:8787/v1` and builds natively on Linux and cross-compiles to a
+Windows `.exe` from the same sources.
+
+![The chat window: sidebar with conversations, models and settings next to the transcript](docs/screenshot-chat.png)
+
+![The settings pane: chat title and system prompt](docs/screenshot-settings.png)
+
+## What it does
+
+* **Streaming answers over SSE**, including the `reasoning_content` deltas of a
+  reasoning model (rendered muted above the answer) and the final `finish_reason`.
+* **Several conversations** in the sidebar: new, select, delete, auto-title from
+  the first user message, rename in the settings pane.
+* **Model picker** filled from `GET /v1/models`, with the active model marked in
+  the list.
+* **System prompt** (sent with every request) and the chat title, edited in the
+  settings pane (see `docs/screenshot-settings.png`).
+* **Stop** while a response streams: the send button turns into `Stop` and the
+  partial answer stays in the transcript.
+* **Persistence**: the whole document (chats, messages, reasoning, active chat,
+  selected model, system prompt) is saved as JSON and restored on the next run.
+* **Headless rendering** (`--headless --shot=…`) for deterministic screenshots
+  and protocol gates, on Linux and on Windows.
+* **No threads in the app**: one frame loop pumps a non-blocking socket client
+  and schedules a 16 ms wake-up while a request is in flight.
+
+## Requirements
+
+* A C++26 compiler; the project is developed with `clang-22` / `llvm-ar-22`.
+* Python 3 (the build driver is cxmol's `dev/runner.py`).
+* The two submodules (`third_party/cxmol` includes `third_party/stdwin`).
+* Native Linux: `SDL3`, `SDL3_ttf`, `freetype2`, `pango`/`pangoft2`, EGL/GLESv2
+  (all optional at link time, but SDL3 gives the window and SDL_ttf the real
+  glyphs) and `xxhash` (`libxxhash-dev`; there is no pkg-config file, the build
+  adds `-lxxhash` itself).
+* A running safeproxy:
+  `cd ~/projects/safeproxy && ./bin/safeproxy --config config.example.yaml`.
+
+## Build and run (Linux)
+
+```sh
+git submodule update --init --recursive
+
+# stdwin's static library for this toolchain (once):
+(cd third_party/cxmol/third_party/stdwin &&
+ CC=clang-22 CXX=clang++-22 AR=llvm-ar-22 ./build -B .build -j "$(nproc)" libstd)
+
+./build -j "$(nproc)"     # builds libmol.a, libchat.a, ./chat, ./test
+./chat                    # the window
+```
+
+`./build` is a thin wrapper that exports `CC`/`CXX`/`AR` and runs cxmol's
+`dev/runner.py` with this project's `build.py` (the same DSL cxmol and stdwin
+use: `library`, `program`, `command`, `pkg_config`, `build.glob`, `$(S)`/`$(B)`).
+
+### Command line
+
+```
+chat [--headless] [--demo] [--shot=FILE.bmp] [--state=FILE.json]
+     [--url=http://127.0.0.1:8787/v1] [--send=TEXT] [--stop-ms=N]
+     [--settings] [--size=WxH]
+```
+
+* `--state` (or `CHAT_STATE_PATH`) overrides the document path. The default is
+  `$XDG_DATA_HOME/mini-llm-chat/state.json`
+  (`$HOME/.local/share/mini-llm-chat/state.json`), or
+  `%APPDATA%\mini-llm-chat\state.json` on Windows.
+* `--demo` fills a throwaway conversation (Russian samples) for a screenshot.
+* `--headless --shot=x.bmp` paints one frame into an offscreen canvas and writes
+  a 24-bit BMP; `--send` performs one real request first, `--stop-ms=N` cancels
+  it after N ms, `--settings` opens the settings pane.
+
+### Keyboard
+
+`Enter` sends, `Shift+Enter` inserts a newline, `Ctrl+A/C/X/V` select all,
+copy, cut and paste, arrows/`Home`/`End` move the caret (Up/Down keep the column
+across wrapped lines), `Esc` leaves the input. The wheel scrolls the transcript
+and the sidebar; the transcript sticks to the bottom while a response streams
+unless you scroll up.
+
+## Windows cross build
+
+The Windows target uses the Win32 host and the DirectWrite text backend; there
+is no SDL and no pkg-config. It is cross-compiled with the nix mingw-clang
+toolchain:
+
+```sh
+nix_clang='pkgsCross.mingw-ucrt-x86_64-llvm.buildPackages.llvmPackages_23.clang'
+
+# stdwin for Windows (once):
+(cd third_party/cxmol/third_party/stdwin &&
+ nix-shell -p "$nix_clang" --run '
+   CC=x86_64-w64-mingw32-clang CXX=x86_64-w64-mingw32-clang++ \
+   AR=x86_64-w64-mingw32-ar ./build --target x86_64-w64-mingw32 \
+   -B .build-win -j 20 libstd')
+
+nix-shell -p "$nix_clang" --run '
+  CC=x86_64-w64-mingw32-clang CXX=x86_64-w64-mingw32-clang++ \
+  AR=x86_64-w64-mingw32-ar ./build --target x86_64-w64-mingw32 -B .build-win -j 20'
+
+./.build-win/app/chat.exe --headless --demo --shot=.tmp/win.bmp
+```
+
+Windows has no "DejaVu Sans" family, so DirectWrite needs a readable TTF: set
+`CX_DWRITE_FONT` to a Windows-visible path (for example the
+`\\wsl.localhost\<distro>\…\DejaVuSans.ttf` UNC spelling of the committed
+asset) before starting the `.exe`. Without it the backend reports
+`DirectWrite unavailable` and painting degrades to the stub (tofu).
+
+## Tests
+
+```sh
+./test                            # our layer: JSON, SSE, HTTP, store, UI, TextArea
+CHAT_LLM_TEST=1 ./test -f LlmHttp # live safeproxy checks
+./test -f ChatUi                  # the view tree against a fake controller
+./test -f ChatStore               # persistence round-trip
+
+# the toolkit's own suite, from the submodule:
+(cd third_party/cxmol && LDFLAGS=-lxxhash ./build -j 20 && ./.build/tst/test)
+```
+
+The headless gate is also a test: `./chat --headless --demo --shot=…` exits 0
+and prints `chat headless ok nodes=… commands=… messages=… model=…`.
+
+## Code map
+
+| Path | Role |
+| --- | --- |
+| `app/chat/main.cpp` | host selection, frame loop (`poll → pump → sync → arrange → paint`), headless harness, BMP writer |
+| `app/chat/app.{h,cpp}` | `ChatApp`: owns the store and both clients, implements the views' command interface, turns sink callbacks into store mutations |
+| `app/chat/ui.{h,cpp}` | hand-written view tree: `ChatRoot`, `Sidebar`, `ChatRow`, `MainPane`, `MessageList`, `MessageView`, `SettingsPane` |
+| `app/chat/store.{h,cpp}` | `ChatStore`: conversations/messages in one `stl::ObjPool`, JSON load/save, revision counter |
+| `app/chat/json.{h,cpp}` | allocation-bounded JSON DOM for the wire format |
+| `app/chat/sse.{h,cpp}` | incremental Server-Sent-Events decoder |
+| `app/chat/llm_http.{h,cpp}` | single-request non-blocking HTTP/1.1 client (plain `http://`, chunked + content-length, `pump()`) |
+| `app/chat/llm_client.{h,cpp}` | `ChatClient` (streamed deltas → `ChatSink`) and `ModelsClient` |
+| `app/chat/*_ut.cpp` | the tests, next to the code they exercise |
+
+The tree is deliberately hand-written instead of generated from a
+`.view.tree`: the sidebar and the transcript are dynamic (one row per chat, one
+bubble per message, rebuilt when the store's structural revision changes), and
+the transcript is a custom `Scroll` subclass that stacks variable-height
+wrapped bubbles and pins itself to the bottom.
+
+### Toolkit additions (upstreamed to cxmol)
+
+`block`, `Paragraph` and `TextArea` did not exist in cxmol, and the chat input
+and message body need them:
+
+* [`mol/text/block.h`](third_party/cxmol/mol/text/block.h) — multi-line/wrapped
+  line layout on top of `TextBackend::breakLines`: one paragraph per `\n`
+  (a trailing newline yields a final empty line), greedy wrapping, line metrics,
+  `blockLineAt` / `blockOffsetAtX` for caret math.
+* [`mol/bricks/paragraph.h`](third_party/cxmol/mol/bricks/paragraph.h) — a
+  wrapped, variable-height read-only text brick with `Text`, `Muted`, `Align`
+  and a layout memoized by width and text length.
+* [`mol/bricks/text_area.h`](third_party/cxmol/mol/bricks/text_area.h) — the
+  multi-line editor: 4 KiB fixed buffer, caret/selection, clipboard, visual
+  Up/Down/Home/End, click-to-caret, internal scroll, `Rows`/`MaxHeight`, IME
+  composition commit, `Enter` → `Submit`.
+
+They live in cxmol master (bricks in `0bc04e7`, plus a `HeadlessHost::wait`
+sleep fix in `73e2afb`) and are built by this project from the submodule;
+`third_party/cxmol` is pinned at the newer commit.
+
+## Design notes and current limits
+
+* **One request at a time, one thread.** `HttpClient` is a state machine over a
+  non-blocking socket; the frame loop polls it with a zero timeout and schedules
+  a 16 ms frame while `busy()`. No locks, no background thread, no callback
+  racing with paint.
+* **Store revisions.** Structural changes (chat list, message count, title,
+  model, prompt) bump `ChatStore::revision()`; the controller rebuilds the
+  sidebar and transcript then. Streaming text appends do not bump it: the live
+  assistant bubble copies the growing buffer each frame instead, so neither the
+  scroll position nor the tree is rebuilt 60 times per second.
+* **Plain HTTP only** (`http://` check in `HttpClient::start`): the expected peer
+  is a loopback proxy. There is no TLS.
+* **Caret columns are LTR prefix widths.** Lines are laid out by the backend
+  (bidi included), but the editor's hit test and Up/Down target use the width of
+  the logical prefix, which is exact for the LTR case and an approximation for
+  mixed-direction paragraphs.
+* **Plain text, no Markdown rendering**; reasoning is shown inline (muted), there
+  is no collapse toggle yet, and messages cannot be edited or regenerated.
+* Switching chats or clearing while a response streams stops that response.
+
+## Acknowledgements
+
+[`cxmol`](https://github.com/Nikita-prog-art/cxmol) (M1 brick set, hosts, frame
+model, molc) and [`stdwin`](https://github.com/Nikita-prog-art/stdwin) (`stl::`
+containers, sockets, threads, files) are separate projects by the same author;
+this repository vendors them as submodules and builds them from source.
