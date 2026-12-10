@@ -153,6 +153,50 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(list.commands()[0].rect.h == 700.0f);
   }
 
+  // ViewRoot::paint emits only damaged subtrees. The window loop clears the
+  // canvas and blits it whole, so it invalidates before painting; without that,
+  // a status change painted a strip over an otherwise black window.
+  STD_TEST(RepaintAfterDamageCoversTheWholeFrame) {
+    Harness harness;
+
+    cx::DrawList initial;
+
+    harness.sync();
+    harness.arrange(1180.0f, 800.0f);
+    STD_INSIST(harness.root.paint(initial));
+
+    harness.ui->main()->setStatus(StringView(u8"Working"), false);
+
+    const auto hasText = [](cx::DrawList const &list, stl::StringView needle) {
+      for (size_t i = 0; i < list.size(); ++i) {
+        const cx::DrawCommand &command = list.commands()[i];
+
+        if (command.kind == cx::DrawCommandKind::Text &&
+            command.text == needle) {
+          return true;
+        }
+      }
+
+      return false;
+    };
+
+    cx::DrawList damaged;
+
+    STD_INSIST(harness.root.paint(damaged));
+    STD_INSIST(hasText(damaged, StringView(u8"Working")));
+    STD_INSIST(!hasText(damaged, StringView(u8"System prompt")));
+
+    // What the loop does before presenting: force a complete frame.
+    harness.root.invalidate();
+    harness.arrange(1180.0f, 800.0f);
+
+    cx::DrawList full;
+
+    STD_INSIST(harness.root.paint(full));
+    STD_INSIST(hasText(full, StringView(u8"System prompt")));
+    STD_INSIST(full.size() > damaged.size());
+  }
+
   // A header value wider than its box used to paint over the next label (the
   // status ended up under the model name at the first, smaller window size).
   STD_TEST(HeaderTextFitsItsBox) {

@@ -375,6 +375,11 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
       app.ui()->arrange(cx::Rect{0.0f, 0.0f, host.size().w, host.size().h});
       list.clear();
 
+      // ViewRoot::paint paints only damaged subtrees. The CPU presenter clears
+      // the canvas and blits it whole, so a partial list would leave the rest of
+      // the window black; invalidate first to make every frame complete.
+      app.viewRoot().invalidate();
+
       if (app.viewRoot().paint(list)) {
         presentCpu(host, list, frame, scratch);
 
