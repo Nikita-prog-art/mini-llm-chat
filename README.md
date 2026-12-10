@@ -25,8 +25,11 @@ Windows `.exe` from the same sources.
   partial answer stays in the transcript.
 * **Persistence**: the whole document (chats, messages, reasoning, active chat,
   selected model, system prompt) is saved as JSON and restored on the next run.
-* **Headless rendering** (`--headless --shot=…`) for deterministic screenshots
-  and protocol gates, on Linux and on Windows.
+* **Density-aware rendering**: the view tree arranges in logical pixels and the
+  frame is rasterized at the window's physical size (`ScaledTextBackend`), so a
+  150-160% Windows display gets crisp glyphs instead of a stretched bitmap.
+* **Headless rendering** (`--headless --shot=…`, `--density=N`) for
+  deterministic screenshots and protocol gates, on Linux and on Windows.
 * **No threads in the app**: one frame loop pumps a non-blocking socket client
   and schedules a 16 ms wake-up while a request is in flight.
 
@@ -74,7 +77,8 @@ chat [--headless] [--demo] [--shot=FILE.bmp] [--state=FILE.json]
 * `--demo` fills a throwaway conversation (Russian samples) for a screenshot.
 * `--headless --shot=x.bmp` paints one frame into an offscreen canvas and writes
   a 24-bit BMP; `--send` performs one real request first, `--stop-ms=N` cancels
-  it after N ms, `--settings` opens the settings pane.
+  it after N ms, `--settings` opens the settings pane, `--density=N` renders the
+  shot at N× logical pixels (the physical-size path used on HiDPI windows).
 
 ### Keyboard
 
@@ -135,6 +139,7 @@ and prints `chat headless ok nodes=… commands=… messages=… model=…`.
 | Path | Role |
 | --- | --- |
 | `app/chat/main.cpp` | host selection, frame loop (`poll → pump → sync → arrange → paint`), headless harness, BMP writer |
+| `app/chat/present.{h,cpp}` | density-aware CPU present: `ScaledTextBackend`, display-list scaling, `CanvasBuffer` |
 | `app/chat/app.{h,cpp}` | `ChatApp`: owns the store and both clients, implements the views' command interface, turns sink callbacks into store mutations |
 | `app/chat/ui.{h,cpp}` | hand-written view tree: `ChatRoot`, `Sidebar`, `ChatRow`, `MainPane`, `MessageList`, `MessageView`, `SettingsPane` |
 | `app/chat/store.{h,cpp}` | `ChatStore`: conversations/messages in one `stl::ObjPool`, JSON load/save, revision counter |

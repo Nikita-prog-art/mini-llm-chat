@@ -11,6 +11,7 @@
 // --send, which makes it a deterministic visual and protocol gate.
 
 #include <app/chat/app.h>
+#include <app/chat/present.h>
 
 #include <mol/bricks/bricks.h>
 #include <mol/host/headless.h>
@@ -42,39 +43,6 @@
 #include <stdlib.h>
 
 namespace {
-// RGBA8 canvas storage that grows with the window, exactly like the todo
-// app's software present path. The rasterizer writes only covered pixels, so
-// the whole buffer is zeroed on resize.
-struct FrameCanvas {
-  stl::Buffer pixels;
-  cx::Canvas canvas{0, 0, 0, nullptr};
-  i32 width = 0;
-  i32 height = 0;
-
-  void resize(cx::Size size) {
-    const i32 w = static_cast<i32>(size.w);
-    const i32 h = static_cast<i32>(size.h);
-
-    if (w == width && h == height) {
-      return;
-    }
-
-    width = w;
-    height = h;
-    const i32 stride = w > 0 ? w * 4 : 0;
-    const size_t bytes =
-        static_cast<size_t>(stride) * static_cast<size_t>(h > 0 ? h : 0);
-
-    if (bytes == 0) {
-      canvas = cx::Canvas{0, 0, 0, nullptr};
-      return;
-    }
-
-    pixels.zero(bytes);
-    canvas = cx::Canvas{w, h, stride, static_cast<u8 *>(pixels.mutData())};
-  }
-};
-
 // Writes the canvas as a bottom-up 24-bit BMP. A deterministic visual check:
 // no display, no window manager, no screenshot tool involved.
 bool writeBmp(const char *path, cx::Canvas const &canvas) {
@@ -142,9 +110,15 @@ bool writeBmp(const char *path, cx::Canvas const &canvas) {
   return written == out.used();
 }
 
-void presentCpu(cx::Host &host, cx::DrawList const &list, FrameCanvas &frame) {
-  frame.resize(host.size());
-  cx::rasterize(list, frame.canvas, &cx::bricksTextBackend());
+void presentCpu(cx::Host &host, cx::DrawList const &list,
+                chatpresent::CanvasBuffer &frame, cx::DrawList &scratch) {
+  // Render at the physical pixel size the window presents at: handing the host
+  // a logical canvas makes it stretch the bitmap, and on a 150-160% display
+  // that turns every stem into a blurred block ("bold" text, wider-looking
+  // glyphs).
+  const cx::f32 scale = chatpresent::presentationScale(host);
+
+  chatpresent::paint(list, host.size(), scale, frame, scratch);
   host.present(frame.canvas);
 }
 
@@ -196,9 +170,10 @@ stl::Buffer stageEmbeddedFont() {
 // settles, paint once.
 int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
                 stl::StringView send, stl::StringView shotPath, bool settings,
-                u64 stopMs) {
+                u64 stopMs, cx::f32 density) {
   cx::DrawList list;
-  FrameCanvas frame;
+  cx::DrawList scratch;
+  chatpresent::CanvasBuffer frame;
 
   app.build();
 
@@ -265,8 +240,7 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
   app.ui()->arrange(cx::Rect{0.0f, 0.0f, host.size().w, host.size().h});
   app.viewRoot().invalidate();
   app.viewRoot().paint(list);
-  frame.resize(host.size());
-  cx::rasterize(list, frame.canvas, &cx::bricksTextBackend());
+  chatpresent::paint(list, host.size(), density, frame, scratch);
 
   if (!shotPath.empty()) {
     if (!writeBmp(reinterpret_cast<const char *>(shotPath.data()),
@@ -298,7 +272,8 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
 
 int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo) {
   cx::DrawList list;
-  FrameCanvas frame;
+  cx::DrawList scratch;
+  chatpresent::CanvasBuffer frame;
 
   app.build();
 
@@ -344,7 +319,7 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo) {
       list.clear();
 
       if (app.viewRoot().paint(list)) {
-        presentCpu(host, list, frame);
+        presentCpu(host, list, frame, scratch);
       } else {
         app.viewRoot().frame().run();
       }
@@ -367,6 +342,7 @@ int main(int argc, char **argv) {
   stl::StringView baseUrl(u8"http://127.0.0.1:8787/v1");
   stl::StringView send;
   stl::StringView stopMsText;
+  stl::StringView densityText;
   bool headless = false;
   bool demo = false;
   bool settings = false;
@@ -402,6 +378,11 @@ int main(int argc, char **argv) {
           arg.suffix(arg.length() - stl::StringView(u8"--stop-ms=").length());
       continue;
     }
+    if (arg.startsWith(stl::StringView(u8"--density="))) {
+      densityText =
+          arg.suffix(arg.length() - stl::StringView(u8"--density=").length());
+      continue;
+    }
     if (arg == stl::StringView(u8"--settings")) {
       settings = true;
       continue;
@@ -418,7 +399,7 @@ int main(int argc, char **argv) {
       printf("usage: chat [--headless] [--demo] [--shot=FILE.bmp] "
              "[--state=FILE.json]\n");
       printf("            [--url=http://127.0.0.1:8787/v1] [--send=TEXT] "
-             "[--size=WxH]\n");
+             "[--size=WxH] [--density=SCALE]\n");
       return 0;
     }
 
@@ -512,7 +493,23 @@ int main(int argc, char **argv) {
       stopMs = stopMs * 10 + static_cast<u64>(digit - u8'0');
     }
 
-    return runHeadless(host, app, demo, send, shotPath, settings, stopMs);
+    cx::f32 density = 0.0f;
+
+    for (size_t i = 0; i < densityText.length(); ++i) {
+      const u8 digit = static_cast<const u8 *>(densityText.data())[i];
+
+      if (digit < u8'0' || digit > u8'9') {
+        break;
+      }
+      density = density * 10.0f + static_cast<cx::f32>(digit - u8'0');
+    }
+
+    if (!(density > 0.0f)) {
+      density = 1.0f;
+    }
+
+    return runHeadless(host, app, demo, send, shotPath, settings, stopMs,
+                       density);
   }
 
 #ifdef _WIN32
