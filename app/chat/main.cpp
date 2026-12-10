@@ -15,7 +15,13 @@
 #include <mol/bricks/bricks.h>
 #include <mol/host/headless.h>
 #include <mol/host/host.h>
+#ifdef _WIN32
+#include <windows.h>
+
+#include <mol/host/win32.h>
+#else
 #include <mol/host/sdl3.h>
+#endif
 #include <mol/paint/canvas.h>
 #include <mol/paint/draw_list.h>
 #include <mol/raster/raster.h>
@@ -245,7 +251,7 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
   return 0;
 }
 
-int runInteractive(cx::SDL3Host &host, chatapp::ChatApp &app, bool demo) {
+int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo) {
   cx::DrawList list;
   FrameCanvas frame;
 
@@ -445,6 +451,17 @@ int main(int argc, char **argv) {
     return runHeadless(host, app, demo, send, shotPath, settings, stopMs);
   }
 
+#ifdef _WIN32
+  // Win32Host creates its window hidden: an interactive app shows it.
+  cx::Win32Host host(
+      cx::HostConfig{u8"mini-llm-chat", cx::Size{width, height}, 1.0f});
+
+  if (!host.available()) {
+    fprintf(stderr, "chat: cannot create the Win32 window (GetLastError=%lu)\n",
+            static_cast<unsigned long>(GetLastError()));
+    return 2;
+  }
+#else
   cx::SDL3Host host(
       cx::HostConfig{u8"mini-llm-chat", cx::Size{width, height}, 1.0f});
 
@@ -453,6 +470,9 @@ int main(int argc, char **argv) {
             "chat: no window (no display); run with --headless instead\n");
     return 2;
   }
+#endif
+
+  host.show();
 
   cx::ViewRoot root;
   chatapp::ChatApp app(root, baseUrl, statePath);

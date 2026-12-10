@@ -51,6 +51,14 @@ if target_is_windows:
         "-loleaut32",
         "-luuid",
         "-ldwrite",
+        "-luser32",
+        "-lgdi32",
+        "-limm32",
+        "-lcomctl32",
+        "-luiautomationcore",
+        "-loleacc",
+        "-lshcore",
+        "-lopengl32",
     ]
 else:
     for package in (
@@ -168,9 +176,7 @@ mol_skip_prefixes = (
     "mol/host/qt6",
     "mol/host/gtk4",
 )
-mol_skip_files = (
-    "mol/host/win32_uia.cpp",
-)
+mol_skip_files = ()
 
 
 def skipped(source):
@@ -234,4 +240,7 @@ test = program(
     includes=["$(S)", cxmol, stdwin, "$(B)"],
 )
 
-install(libmol, libchat, chat, test)
+# The root symlinks are a convenience of the native build; installing them from
+# a cross build would point ./chat at the .exe.
+if not target_is_windows:
+    install(libmol, libchat, chat, test)

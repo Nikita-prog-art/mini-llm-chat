@@ -86,8 +86,9 @@ unless you scroll up.
 
 ## Windows cross build
 
-The Windows target uses the Win32 host and the DirectWrite text backend; there
-is no SDL and no pkg-config. It is cross-compiled with the nix mingw-clang
+The Windows target uses the Win32 host (UIA included) and the DirectWrite text
+backend; there is no SDL and no pkg-config, and `build.py` links the Win32
+libraries itself. It is cross-compiled with the nix mingw-clang
 toolchain:
 
 ```sh
@@ -102,7 +103,8 @@ nix_clang='pkgsCross.mingw-ucrt-x86_64-llvm.buildPackages.llvmPackages_23.clang'
 
 nix-shell -p "$nix_clang" --run '
   CC=x86_64-w64-mingw32-clang CXX=x86_64-w64-mingw32-clang++ \
-  AR=x86_64-w64-mingw32-ar ./build --target x86_64-w64-mingw32 -B .build-win -j 20'
+  AR=x86_64-w64-mingw32-ar ./build --target x86_64-w64-mingw32 -B .build-win \
+  -j 20 chat test'
 
 ./.build-win/app/chat.exe --headless --demo --shot=.tmp/win.bmp
 ```
