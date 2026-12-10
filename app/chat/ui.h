@@ -299,6 +299,7 @@ protected:
 
 private:
   void submit();
+  void applyHeaderText();
 
   AppActions *app_ = nullptr;
   cx::ViewRoot *root_ = nullptr;
@@ -306,6 +307,12 @@ private:
   cx::Label *title_ = nullptr;
   cx::Label *model_ = nullptr;
   cx::Label *status_ = nullptr;
+  stl::Buffer titleText_{};
+  stl::Buffer modelText_{};
+  stl::Buffer statusText_{};
+  cx::f32 titleWidth_ = 0.0f;
+  cx::f32 modelWidth_ = 0.0f;
+  cx::f32 statusWidth_ = 0.0f;
   cx::Button *settingsButton_ = nullptr;
   cx::Button *clearButton_ = nullptr;
 

@@ -135,6 +135,60 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(harness.ui->sidebar()->bounds().w == chatui::sidebarWidth);
   }
 
+  // A header value wider than its box used to paint over the next label (the
+  // status ended up under the model name at the first, smaller window size).
+  STD_TEST(HeaderTextFitsItsBox) {
+    Harness harness;
+
+    harness.store.setModel(StringView(u8"deepseek-v4.1-flash"));
+    harness.ui->main()->setStatus(
+        StringView(u8"Waiting for the first token..."), false);
+    harness.sync();
+
+    const auto findText = [](cx::DrawList const &list, stl::StringView prefix) {
+      for (size_t i = 0; i < list.size(); ++i) {
+        const cx::DrawCommand &command = list.commands()[i];
+
+        if (command.kind == cx::DrawCommandKind::Text &&
+            command.text.startsWith(prefix)) {
+          return &command;
+        }
+      }
+
+      return static_cast<const cx::DrawCommand *>(nullptr);
+    };
+
+    harness.arrange(760.0f, 600.0f);
+
+    cx::DrawList narrow;
+
+    STD_INSIST(harness.root.paint(narrow));
+
+    const cx::DrawCommand *model = findText(narrow, StringView(u8"deepseek"));
+
+    STD_INSIST(model != nullptr);
+    STD_INSIST(model->clipped);
+    STD_INSIST(model->text != StringView(u8"deepseek-v4.1-flash"));
+    STD_INSIST(model->text.endsWith(StringView(u8"\xE2\x80\xA6")));
+
+    // No room for the status at 760 px: it must not be painted at all rather
+    // than run under the buttons.
+    STD_INSIST(findText(narrow, StringView(u8"Waiting")) == nullptr);
+
+    // Widening the window restores both full values.
+    harness.arrange(1180.0f, 800.0f);
+
+    cx::DrawList wide;
+
+    STD_INSIST(harness.root.paint(wide));
+
+    const cx::DrawCommand *fullModel = findText(wide, StringView(u8"deepseek"));
+
+    STD_INSIST(fullModel != nullptr);
+    STD_INSIST(fullModel->text == StringView(u8"deepseek-v4.1-flash"));
+    STD_INSIST(findText(wide, StringView(u8"Waiting")) != nullptr);
+  }
+
   STD_TEST(PaintsWithoutADisplay) {
     Harness harness;
 

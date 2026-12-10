@@ -66,6 +66,19 @@ stl::Buffer shortenLabel(stl::StringView text, u32 maxBytes) {
 
   return out;
 }
+
+// Labels do not clip their text, so a value wider than its arranged box paints
+// over the next label (the header status ended up under the model name). The
+// header fits its text to the box; clipping is the last line of defence for a
+// frame arranged between two sizes.
+class HeaderLabel : public cx::Label {
+public:
+  void paint(cx::DrawList &out) const override {
+    out.clip(bounds());
+    cx::Label::paint(out);
+    out.unclip();
+  }
+};
 } // namespace
 
 ChatButton::ChatButton(AppActions *app, chat::Conversation *conversation)
@@ -378,8 +391,7 @@ void MessageView::refresh() {
     return;
   }
 
-  const bool empty =
-      message_->text.empty() && message_->reasoning.empty();
+  const bool empty = message_->text.empty() && message_->reasoning.empty();
   stl::StringView shown = stl::StringView(message_->text);
 
   if (empty) {
@@ -650,8 +662,8 @@ void SettingsPane::build(cx::ViewRoot &root, AppActions *app,
   title_->setSubmit(cx::actionOf(this, &SettingsPane::apply));
 
   promptCaption_ = root.make<cx::Label>();
-  promptCaption_->setText(cx::StringView(
-      u8"System prompt (sent with every request)"));
+  promptCaption_->setText(
+      cx::StringView(u8"System prompt (sent with every request)"));
   promptCaption_->setMuted(true);
 
   prompt_ = root.make<cx::TextArea>();
@@ -760,13 +772,13 @@ void MainPane::build(cx::ViewRoot &root, AppActions *app) {
   app_ = app;
   root_ = &root;
 
-  title_ = root.make<cx::Label>();
+  title_ = root.make<HeaderLabel>();
   title_->setText(cx::StringView(u8"mini-llm-chat"));
 
-  model_ = root.make<cx::Label>();
+  model_ = root.make<HeaderLabel>();
   model_->setMuted(true);
 
-  status_ = root.make<cx::Label>();
+  status_ = root.make<HeaderLabel>();
   status_->setMuted(true);
 
   settingsButton_ = root.make<cx::Button>();
@@ -836,13 +848,55 @@ void MainPane::focusInput() {
   }
 }
 
+void MainPane::applyHeaderText() {
+  // Fit each header value into the width its label will be arranged at. Labels
+  // do not clip on their own, and a fixed byte budget is wrong for other fonts,
+  // densities and window widths.
+  const auto fit = [](stl::StringView text, cx::f32 maxWidth) -> stl::Buffer {
+    if (maxWidth <= 8.0f || text.empty()) {
+      return stl::Buffer();
+    }
+
+    cx::TextBackend &backend = cx::bricksTextBackend();
+    const cx::TextStyle style = cx::bricksTheme().textStyle;
+
+    if (backend.shape(text, style).width <= maxWidth) {
+      return stl::Buffer(text);
+    }
+
+    for (u32 bytes = static_cast<u32>(text.length()); bytes > 1; --bytes) {
+      stl::Buffer candidate = shortenLabel(text, bytes - 1);
+
+      if (backend.shape(stl::StringView(candidate), style).width <= maxWidth) {
+        return candidate;
+      }
+    }
+
+    return shortenLabel(text, 1);
+  };
+
+  if (title_ != nullptr) {
+    title_->setText(
+        stl::StringView(fit(stl::StringView(titleText_), titleWidth_ - 6.0f)));
+  }
+  if (model_ != nullptr) {
+    model_->setText(
+        stl::StringView(fit(stl::StringView(modelText_), modelWidth_ - 6.0f)));
+  }
+  if (status_ != nullptr) {
+    status_->setText(stl::StringView(
+        fit(stl::StringView(statusText_), statusWidth_ - 6.0f)));
+  }
+}
+
 void MainPane::setStatus(stl::StringView text, bool error) {
-  if (status_ == nullptr) {
-    return;
+  statusText_ = stl::Buffer(text);
+
+  if (status_ != nullptr) {
+    status_->setMuted(!error);
   }
 
-  status_->setText(text);
-  status_->setMuted(!error);
+  applyHeaderText();
 }
 
 void MainPane::setStreaming(bool streaming) {
@@ -860,14 +914,11 @@ void MainPane::setStreaming(bool streaming) {
 void MainPane::sync(chat::ChatStore &store, bool settingsVisible) {
   chat::Conversation const *conversation = store.activeConversation();
 
-  if (title_ != nullptr) {
-    title_->setText(conversation != nullptr
-                        ? stl::StringView(conversation->title)
-                        : cx::StringView(u8"mini-llm-chat"));
-  }
-  if (model_ != nullptr) {
-    model_->setText(store.model());
-  }
+  titleText_ =
+      stl::Buffer(conversation != nullptr ? stl::StringView(conversation->title)
+                                          : stl::StringView(u8"mini-llm-chat"));
+  modelText_ = stl::Buffer(store.model());
+  applyHeaderText();
 
   if (settingsVisible != settingsVisible_) {
     settingsVisible_ = settingsVisible;
@@ -929,6 +980,11 @@ void MainPane::arrangeContent(cx::Rect content) {
   const f32 modelWidth = content.w * 0.2f;
   const f32 statusWidth = content.w - 2.0f * padding - 2.0f * buttonWidth -
                           2.0f * gap - titleWidth - modelWidth;
+
+  titleWidth_ = titleWidth;
+  modelWidth_ = modelWidth;
+  statusWidth_ = statusWidth > 0.0f ? statusWidth : 0.0f;
+  applyHeaderText();
 
   title_->arrange(
       cx::Rect{content.x + padding, headerTop, titleWidth, lineHeight()});
