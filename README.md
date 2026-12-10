@@ -56,8 +56,8 @@ git submodule update --init --recursive
 (cd third_party/cxmol/third_party/stdwin &&
  CC=clang-22 CXX=clang++-22 AR=llvm-ar-22 ./build -B .build -j "$(nproc)" libstd)
 
-./build -j "$(nproc)"     # builds libmol.a, libchat.a, ./chat, ./test
-./chat                    # the window
+./build -j "$(nproc)"     # builds libmol.a, libchat.a, .build/app/chat, .build/tst/test
+./.build/app/chat         # the window
 ```
 
 `./build` is a thin wrapper that exports `CC`/`CXX`/`AR` and runs cxmol's
@@ -125,16 +125,20 @@ to point at a UNC copy inside the checkout.
 ## Tests
 
 ```sh
-./test                            # our layer: JSON, SSE, HTTP, store, UI, TextArea
-CHAT_LLM_TEST=1 ./test -f LlmHttp # live safeproxy checks
-./test -f ChatUi                  # the view tree against a fake controller
-./test -f ChatStore               # persistence round-trip
+./.build/tst/test                            # our layer: JSON, SSE, HTTP, store, UI
+CHAT_LLM_TEST=1 ./.build/tst/test -f LlmHttp # live safeproxy checks
+./.build/tst/test -f ChatUi                  # the view tree against a fake controller
+./.build/tst/test -f ChatStore               # persistence round-trip
 
 # the toolkit's own suite, from the submodule:
 (cd third_party/cxmol && LDFLAGS=-lxxhash ./build -j 20 && ./.build/tst/test)
 ```
 
-The headless gate is also a test: `./chat --headless --demo --shot=…` exits 0
+`./chat` and `./test` in the repository root are convenience links the build
+publishes; they follow the last target built, so a Windows cross build repoints
+them at the `.exe`. Scripts should use `.build/app/chat` / `.build/tst/test`.
+
+The headless gate is also a test: `./.build/app/chat --headless --demo --shot=…` exits 0
 and prints `chat headless ok nodes=… commands=… messages=… model=…`.
 
 ## Code map

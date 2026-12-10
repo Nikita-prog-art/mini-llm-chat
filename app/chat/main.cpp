@@ -328,7 +328,11 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
     cx::Event event;
     bool quit = false;
 
-    while (host.poll(event)) {
+    size_t drained = 0;
+
+    while (drained < 256 && host.poll(event)) {
+      ++drained;
+
       if (event.type == cx::EventType::Quit) {
         quit = true;
         break;
@@ -348,6 +352,18 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
 
     app.pump();
     app.sync();
+
+    if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
+      static u64 lastStatusPrint = 0;
+
+      if (cx::nowUs() - lastStatusPrint > 2000000ull) {
+        lastStatusPrint = cx::nowUs();
+        fprintf(stderr, "loop: status=%.*s busy=%d\n",
+                static_cast<int>(app.statusText().length()),
+                reinterpret_cast<const char *>(app.statusText().data()),
+                app.busy() ? 1 : 0);
+      }
+    }
 
     host.setCursor(app.viewRoot().cursor());
 
@@ -558,8 +574,7 @@ int main(int argc, char **argv) {
     cx::f32 fraction = 0.0f;
     cx::f32 divisor = 1.0f;
     bool afterPoint = false;
-    const u8 *densityBytes =
-        static_cast<const u8 *>(densityText.data());
+    const u8 *densityBytes = static_cast<const u8 *>(densityText.data());
 
     for (size_t i = 0; i < densityText.length(); ++i) {
       const u8 digit = densityBytes[i];
