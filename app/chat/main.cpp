@@ -299,9 +299,20 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
 bool captureWindow(cx::Host &, stl::StringView) { return false; }
 #endif
 
+namespace {
+// The window thread owns the executor, so work that arrives while the host is
+// blocked in its platform wait has nobody to run it. The host calls this between
+// wait slices; it returns true when the loop should come back and paint.
+bool tickWhileWaiting(void *context) {
+  auto *mainExec = static_cast<stl::MainExecutor *>(context);
+
+  return mainExec != nullptr && mainExec->pollOnce(cx::nowUs());
+}
+} // namespace
+
 int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
                    stl::StringView windowShot, u64 windowShotDelayMs,
-                   stl::CoroExecutor *exec) {
+                   stl::CoroExecutor *exec, stl::MainExecutor *mainExec) {
   cx::DrawList list;
   chatpresent::Presenter presenter;
   const u64 started = cx::nowUs();
@@ -315,6 +326,10 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
   }
 
   app.ui()->arrange(cx::Rect{0.0f, 0.0f, host.size().w, host.size().h});
+
+  // An idle window must not stall the fibers: the host ticks the executor while
+  // it waits, and returns from wait when the tick ran something.
+  host.setWaitHook(cx::Host::WaitHook{&tickWhileWaiting, mainExec});
 
   for (;;) {
     cx::Event event;
@@ -411,8 +426,8 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
       // events are drained when this fiber resumes at the deadline.
       exec->io()->sleep(app.viewRoot().frame().nextDeadline());
     } else {
-      // Nothing to run: block until a real event arrives, so an idle window
-      // costs nothing.
+      // Nothing to run: block until an event arrives or the wait hook ran work,
+      // so an idle window costs nothing and still does not stall the fibers.
       host.wait(app.viewRoot().frame().nextDeadline());
     }
   }
@@ -426,7 +441,8 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
 // executor's worker, and a request can later park on IO without blocking it.
 // main() only starts that worker and waits for the app fiber to return.
 namespace {
-int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec) {
+int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
+            stl::MainExecutor *mainExec) {
   stl::StringView shotPath;
   // defaultPath() returns a Buffer by value: binding a StringView to it would
   // dangle as soon as the temporary died, and the app would then save into
@@ -664,7 +680,7 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec) 
     windowShotDelayMs = windowShotDelayMs * 10 + (digit - u8'0');
   }
 
-  return runInteractive(host, app, demo, windowShot, windowShotDelayMs, exec);
+  return runInteractive(host, app, demo, windowShot, windowShotDelayMs, exec, mainExec);
 }
 } // namespace
 
@@ -684,8 +700,8 @@ int main(int argc, char **argv) {
   // raster scratch of the biggest window.
   exec->spawnRun(stl::SpawnParams()
                      .setStack(pool.mutPtr(), 2u << 20)
-                     .setRunable([&pool, &result, &done, argc, argv, exec] {
-                       result = appMain(argc, argv, pool.mutPtr(), exec);
+                     .setRunable([&pool, &result, &done, argc, argv, exec, mainExec] {
+                       result = appMain(argc, argv, pool.mutPtr(), exec, mainExec);
                        done = true;
                      }));
 
