@@ -83,12 +83,15 @@ public:
 
 ChatButton::ChatButton(AppActions *app, chat::Conversation *conversation)
     : app_(app), conversation_(conversation) {
-  stl::Buffer label = shortenLabel(conversation != nullptr
-                                       ? stl::StringView(conversation->title)
-                                       : stl::StringView(u8"New chat"),
-                                   22);
+  // The label holds a view, and the button is built before it is attached to a
+  // root (so there is no pool to intern into yet): it keeps the shortened title
+  // itself, which lives exactly as long as the button.
+  label_ = shortenLabel(conversation != nullptr
+                            ? stl::StringView(conversation->title)
+                            : stl::StringView(u8"New chat"),
+                        22);
 
-  setLabel(stl::StringView(label));
+  setLabel(stl::StringView(label_));
   setAlign(cx::TextAlign::Start);
   setClick(cx::actionOf(this, &ChatButton::click));
 }
@@ -250,6 +253,10 @@ void Sidebar::setStatus(stl::StringView text) {
   invalidate();
 }
 
+stl::StringView Sidebar::interned(stl::StringView text) const {
+  return root_ != nullptr ? root_->intern(text) : stl::StringView();
+}
+
 void Sidebar::sync() {
   if (app_ == nullptr || root_ == nullptr) {
     return;
@@ -314,7 +321,7 @@ void Sidebar::sync() {
   if (!status_.empty()) {
     auto *statusLabel = root_->make<cx::Label>();
 
-    statusLabel->setText(stl::StringView(status_));
+    statusLabel->setText(interned(stl::StringView(status_)));
     setMutedLabel(statusLabel);
     addChild(statusLabel);
   }
@@ -848,6 +855,12 @@ void MainPane::focusInput() {
   }
 }
 
+stl::StringView MainPane::interned(stl::StringView text) const {
+  cx::ViewRoot *root = this->root();
+
+  return root != nullptr ? root->intern(text) : stl::StringView();
+}
+
 void MainPane::applyHeaderText() {
   // Fit each header value into the width its label will be arranged at. Labels
   // do not clip on their own, and a fixed byte budget is wrong for other fonts,
@@ -875,17 +888,17 @@ void MainPane::applyHeaderText() {
     return shortenLabel(text, 1);
   };
 
+  // A label holds a view, and the fitted text is built here: intern it in the
+  // tree's pool so the view outlives this call and the previous one stays
+  // readable while the label is compared against it.
   if (title_ != nullptr) {
-    title_->setText(
-        stl::StringView(fit(stl::StringView(titleText_), titleWidth_ - 6.0f)));
+    title_->setText(interned(fit(stl::StringView(titleText_), titleWidth_ - 6.0f)));
   }
   if (model_ != nullptr) {
-    model_->setText(
-        stl::StringView(fit(stl::StringView(modelText_), modelWidth_ - 6.0f)));
+    model_->setText(interned(fit(stl::StringView(modelText_), modelWidth_ - 6.0f)));
   }
   if (status_ != nullptr) {
-    status_->setText(stl::StringView(
-        fit(stl::StringView(statusText_), statusWidth_ - 6.0f)));
+    status_->setText(interned(fit(stl::StringView(statusText_), statusWidth_ - 6.0f)));
   }
 }
 

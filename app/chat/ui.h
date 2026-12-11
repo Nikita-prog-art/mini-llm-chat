@@ -92,6 +92,9 @@ private:
 
   AppActions *app_ = nullptr;
   chat::Conversation *conversation_ = nullptr;
+  // The label points at this: the button is built before it is attached to a
+  // root, so it cannot intern, and it lives as long as the text it shows.
+  stl::Buffer label_{};
 };
 
 class DeleteChatButton : public cx::Button {
@@ -158,6 +161,10 @@ public:
   void setModels(stl::StringView const *models, size_t count);
 
   void setStatus(stl::StringView text);
+
+  // Text a label points at is interned in the tree's pool, because the label
+  // holds a view and sync() builds the text on the spot.
+  stl::StringView interned(stl::StringView text) const;
 
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
@@ -299,6 +306,9 @@ protected:
 
 private:
   void submit();
+  // The label holds a view, so text built during a frame is interned in the
+  // tree's pool before it is handed over.
+  stl::StringView interned(stl::StringView text) const;
   void applyHeaderText();
 
   AppActions *app_ = nullptr;
