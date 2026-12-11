@@ -101,7 +101,40 @@ def stdwin_library():
     )
 
 
+def check_stdwin_archive(archive):
+    # stdwin is linked as a prebuilt archive, so a change *inside* it (a header
+    # even more than a source) is invisible to this build: the runner hashes our
+    # sources, finds nothing new and links the old archive. That turns a fix into
+    # "still broken" and the compiler cannot help. Fail loudly instead.
+    stdwin_root = os.path.dirname(os.path.dirname(os.path.abspath(archive)))
+    std = os.path.join(stdwin_root, "std")
+
+    if not os.path.isdir(std):
+        return
+
+    stamp = os.path.getmtime(archive)
+    newest = None
+
+    for dirpath, _, names in os.walk(std):
+        for name in names:
+            if not name.endswith((".h", ".cpp")):
+                continue
+
+            path = os.path.join(dirpath, name)
+
+            if newest is None or os.path.getmtime(path) > os.path.getmtime(newest):
+                newest = path
+
+    if newest is not None and os.path.getmtime(newest) > stamp:
+        raise SystemExit(
+            f"build.py: {archive} is older than {newest}\n"
+            f"build.py: rebuild the library first: cd {stdwin_root} && ./build libstd"
+            " (add --target/-B for a cross build), then build again"
+        )
+
+
 libstd = stdwin_library()
+check_stdwin_archive(libstd)
 
 # The runner hashes a target's sources, not the prebuilt archive it links through
 # ldflags, so a rebuilt libstd.a would never relink the program: staging it
