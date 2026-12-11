@@ -66,6 +66,29 @@ STD_TEST_SUITE(ChatStore) {
     STD_INSIST(store.activeConversation()->messages.length() == 1);
   }
 
+  // A bubble's label holds a view into the message text, and a streaming answer
+  // keeps appending: growth must not free what the view points at, or a frame
+  // that paints between the append and the label's re-set reads freed memory.
+  STD_TEST(GrowingTextKeepsEarlierViewsReadable) {
+    chat::ChatStore store;
+    chat::Message *message =
+        store.addMessage(0, chat::Role::Assistant, StringView(u8""));
+
+    store.appendContent(message, StringView(u8"first part of the answer"));
+    const StringView earlier(message->text);
+    const StringView earlierOfEarlier = earlier;
+
+    // Push past the initial capacity so the arena has to move the text.
+    for (int i = 0; i < 12; ++i) {
+      store.appendContent(message, StringView(u8" and more"));
+    }
+
+    STD_INSIST(earlier == earlierOfEarlier);
+    STD_INSIST(earlier == StringView(u8"first part of the answer"));
+    STD_INSIST(StringView(message->text).startsWith(earlier));
+    STD_INSIST(message->text.size() > StringView(u8"first part of the answer").length());
+  }
+
   STD_TEST(CreateAndSelectChats) {
     chat::ChatStore store;
     chat::Conversation *second = store.createChat();

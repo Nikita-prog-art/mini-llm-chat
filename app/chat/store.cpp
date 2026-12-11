@@ -13,6 +13,53 @@
 #endif
 
 namespace chat {
+
+void ArenaText::growTo(u32 needed) {
+  if (needed <= capacity_) {
+    return;
+  }
+
+  u32 next = capacity_ == 0 ? 64u : capacity_;
+
+  while (next < needed) {
+    next *= 2u;
+  }
+
+  if (pool_ == nullptr) {
+    return;
+  }
+
+  u8 *block = static_cast<u8 *>(pool_->allocate(next));
+
+  if (size_ != 0) {
+    memcpy(block, data_, size_);
+  }
+
+  // The old block stays in the arena: a widget may still hold a view of it.
+  data_ = block;
+  capacity_ = next;
+}
+
+void ArenaText::append(const u8 *data, size_t length) {
+  if (length == 0) {
+    return;
+  }
+
+  growTo(size_ + static_cast<u32>(length));
+
+  if (capacity_ - size_ < length) {
+    return;
+  }
+
+  memcpy(data_ + size_, data, length);
+  size_ += static_cast<u32>(length);
+}
+
+void ArenaText::assign(stl::StringView text) {
+  size_ = 0;
+  append(text.data(), text.length());
+}
+
 namespace {
 // Longest auto title in bytes; the sidebar truncates visually, this keeps
 // the save file and the button label bounded.
@@ -166,6 +213,7 @@ void ChatStore::selectChat(u32 index) {
 
 Conversation *ChatStore::createChatInternal(stl::StringView title) {
   Conversation *conversation = pool_->make<Conversation>();
+  conversation->title.bindPool(pool_.mutPtr());
 
   conversation->title = stl::Buffer(title);
 
@@ -228,6 +276,8 @@ Message *ChatStore::addMessage(u32 chatIndex, Role role, stl::StringView text) {
   }
 
   Message *message = pool_->make<Message>();
+  message->text.bindPool(pool_.mutPtr());
+  message->reasoning.bindPool(pool_.mutPtr());
 
   message->role = role;
 
@@ -464,6 +514,8 @@ bool ChatStore::load(stl::StringView path) {
           }
 
           Message *message = pool_->make<Message>();
+          message->text.bindPool(pool_.mutPtr());
+          message->reasoning.bindPool(pool_.mutPtr());
           JsonNode const *role = item->member(stl::StringView(u8"role"));
           JsonNode const *textValue = item->member(stl::StringView(u8"text"));
           JsonNode const *reasoningValue =

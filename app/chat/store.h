@@ -30,18 +30,61 @@ enum class Role : u8 {
 stl::StringView roleName(Role role) noexcept;
 Role roleFromName(stl::StringView name) noexcept;
 
+// UTF-8 text that grows in a pool. Widgets hold views into a message's text, so
+// growth must never free what a view points at: a bigger block is taken from the
+// arena and the old one is left to the pool, which turns a reallocation into
+// garbage instead of a dangling view. Capacity doubles, so a streaming answer
+// allocates O(log n) times and wastes at most one block's worth.
+class ArenaText {
+public:
+  void bindPool(stl::ObjPool *pool) noexcept { pool_ = pool; }
+
+  void assign(stl::StringView text);
+  void append(stl::StringView text) { append(text.data(), text.length()); }
+  void append(const u8 *data, size_t length);
+
+  bool empty() const noexcept { return size_ == 0; }
+  u32 size() const noexcept { return size_; }
+  stl::StringView view() const noexcept {
+    return stl::StringView(data_, static_cast<size_t>(size_));
+  }
+
+  operator stl::StringView() const noexcept { return view(); }
+
+  ArenaText &operator=(stl::StringView text) {
+    assign(text);
+
+    return *this;
+  }
+
+  ArenaText &operator=(stl::Buffer const &text) {
+    assign(stl::StringView(text));
+
+    return *this;
+  }
+
+private:
+  void growTo(u32 needed);
+
+  stl::ObjPool *pool_ = nullptr;
+  u8 *data_ = nullptr;
+  u32 size_ = 0;
+  u32 capacity_ = 0;
+};
+
 struct Message {
   Role role = Role::User;
-  // Owned UTF-8 answer/input. A streaming assistant message grows this
-  // buffer delta by delta; the view reads it every frame.
-  stl::Buffer text{};
-  // Reasoning tokens of a reasoning model, in their own buffer so the UI can
-  // paint them muted or hide them behind a toggle.
-  stl::Buffer reasoning{};
+  // The answer/input. A streaming assistant message grows it delta by delta
+  // while the bubble's label holds a view of it, which is why it grows in the
+  // arena (see ArenaText) instead of a reallocating buffer.
+  ArenaText text{};
+  // Reasoning tokens of a reasoning model, kept apart so the UI can paint them
+  // muted or hide them behind a toggle.
+  ArenaText reasoning{};
 };
 
 struct Conversation {
-  stl::Buffer title{};
+  ArenaText title{};
   stl::Vector<Message *> messages{};
 };
 
