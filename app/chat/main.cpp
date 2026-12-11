@@ -133,7 +133,7 @@ void dumpDrawList(cx::Host &host, cx::DrawList const &list) {
                 reinterpret_cast<const char *>(command.text.data()));
 
         if (getenv("CHAT_DEBUG_GLYPHS") != nullptr) {
-          static cx::Glyph glyphScratch[256];
+          cx::Glyph glyphScratch[256];
           const cx::ShapedText shaped = cx::bricksTextBackend().shape(
               command.text, cx::defaultTextStyle(), glyphScratch, 256);
 
@@ -216,6 +216,10 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
   const u64 started = cx::nowUs();
   const u64 deadline = started + 120000000ull;
   bool stopped = false;
+  // Debug-only counters are loop state, not globals: the loop is the only thing
+  // that increments or reads them.
+  u64 debugIterations = 0;
+  u64 lastDebugPrint = 0;
 
   while (app.busy() && cx::nowUs() < deadline) {
     // Headless has no window events, but Host::wait() reports a queued event as
@@ -228,14 +232,11 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
     app.bind();
     app.sync();
 
-    static u64 debugIterations = 0;
     ++debugIterations;
 
     if (getenv("CHAT_DEBUG_PUMP") != nullptr) {
-      static u64 lastPrint = 0;
-
-      if (cx::nowUs() - lastPrint > 3000000ull) {
-        lastPrint = cx::nowUs();
+      if (cx::nowUs() - lastDebugPrint > 3000000ull) {
+        lastDebugPrint = cx::nowUs();
         fprintf(stderr, "pump(%llu): chat=%d models=%d status=%.*s\n",
                 static_cast<unsigned long long>(debugIterations),
                 app.chatRequestActive() ? 1 : 0,
@@ -304,6 +305,8 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
   cx::DrawList list;
   chatpresent::Presenter presenter;
   const u64 started = cx::nowUs();
+  // Debug-only throttle for the status line: loop state, not a global.
+  u64 lastStatusPrint = 0;
 
   app.build();
 
@@ -344,8 +347,6 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
     app.sync();
 
     if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
-      static u64 lastStatusPrint = 0;
-
       if (cx::nowUs() - lastStatusPrint > 2000000ull) {
         lastStatusPrint = cx::nowUs();
         fprintf(stderr, "loop: status=%.*s busy=%d\n",
