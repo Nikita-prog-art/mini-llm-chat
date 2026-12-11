@@ -128,6 +128,22 @@ void dumpDrawList(cx::Host &host, cx::DrawList const &list) {
                 command.clip.y, command.clip.w, command.clip.h,
                 static_cast<int>(command.text.length()),
                 reinterpret_cast<const char *>(command.text.data()));
+
+        if (getenv("CHAT_DEBUG_GLYPHS") != nullptr) {
+          static cx::Glyph glyphScratch[256];
+          const cx::ShapedText shaped = cx::bricksTextBackend().shape(
+              command.text, cx::defaultTextStyle(), glyphScratch, 256);
+
+          fprintf(stderr, "    shaped clusters=%zu count=%zu width=%.1f color=%zu\n",
+                  shaped.clusters, shaped.count, shaped.width,
+                  shaped.colorGlyphs);
+
+          for (size_t g = 0; g < shaped.count; ++g) {
+            fprintf(stderr, "      U+%04X x=%.1f adv=%.1f\n",
+                    glyphScratch[g].codepoint, glyphScratch[g].x,
+                    glyphScratch[g].advance);
+          }
+        }
       }
     }
   }
@@ -242,6 +258,7 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
   app.ui()->arrange(cx::Rect{0.0f, 0.0f, host.size().w, host.size().h});
   app.viewRoot().invalidate();
   app.viewRoot().paint(list);
+  dumpDrawList(host, list);
   chatpresent::paint(list, host.size(), density, frame, scratch);
 
   if (!shotPath.empty()) {
@@ -539,6 +556,14 @@ int main(int argc, char **argv) {
 #else
   const stl::StringView why = stl::StringView(u8"check fontconfig and CX_FONT_PATH");
 #endif
+
+  if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
+    fprintf(stderr, "fonts: ui=%.*s emoji=%.*s\n",
+            static_cast<int>(fonts.primaryPath().length()),
+            reinterpret_cast<const char *>(fonts.primaryPath().data()),
+            static_cast<int>(fonts.emojiPath().length()),
+            reinterpret_cast<const char *>(fonts.emojiPath().data()));
+  }
 
   if (fontChain.valid()) {
     cx::setBricksTextBackend(&fontChain);
