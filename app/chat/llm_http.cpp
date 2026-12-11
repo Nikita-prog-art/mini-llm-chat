@@ -832,8 +832,9 @@ namespace chat {
         return pool->make<HttpRequest>(pool, exec);
     }
 
-    bool HttpRequest::start(stl::StringView method, stl::StringView baseUrl, stl::StringView path, stl::StringView body, stl::Buffer &error) {
+    bool HttpRequest::start(stl::StringView method, stl::StringView baseUrl, stl::StringView path, stl::StringView body, stl::Buffer &error, HttpSink &sink) {
         cancel();
+        sink_ = &sink;
         error.reset();
         active_ = false;
         cancelled_ = false;

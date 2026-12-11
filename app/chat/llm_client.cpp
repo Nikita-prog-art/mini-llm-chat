@@ -49,6 +49,10 @@ namespace chat {
         }
 
         // Most useful human-readable text from an API error body.
+        // A bound sink sees deltas as they arrive; until then the body waits here,
+        // and one frame of a long answer is far below this.
+        constexpr size_t maxPendingBody = 4u << 20;
+
         stl::StringView errorMessage(stl::StringView body, stl::Buffer& scratch) {
             JsonDoc doc(body);
 
@@ -102,6 +106,12 @@ namespace chat {
         http_->cancel();
         sse_.reset();
         sink_ = nullptr;
+        pendingBody_.reset();
+        doneError_.reset();
+        doneStatus_ = 0;
+        httpDone_ = false;
+        delivered_ = false;
+        cancelled_ = false;
         errorBody_.reset();
         errorText_.reset();
         finishReason_.reset();
@@ -133,16 +143,28 @@ namespace chat {
 
         appendBytes(body, u8"]}");
 
-        return http_->start(stl::StringView(u8"POST"), baseUrl, stl::StringView(u8"/chat/completions"), stl::StringView(body), error);
+        return http_->start(stl::StringView(u8"POST"), baseUrl, stl::StringView(u8"/chat/completions"), stl::StringView(body), error, *this);
     }
 
     void ChatClient::bind(ChatSink& sink) noexcept {
-        if (finished_ || errored_) {
+        if (cancelled_) {
             return;
         }
 
         sink_ = &sink;
-        http_->bind(*this);
+
+        // Bytes that arrived before this frame, then the completion if it is
+        // already here: the request reports from its own thread, and the UI only
+        // learns where to put the answer when it gets a frame.
+        if (pendingBody_.used() != 0) {
+            const stl::StringView replay(pendingBody_);
+            sse_.feed(replay, *this);
+            pendingBody_.reset();
+        }
+
+        if (httpDone_ && !finished_ && !errored_) {
+            handleDone(doneStatus_, stl::StringView(doneError_));
+        }
     }
 
     bool ChatClient::active() const noexcept {
@@ -152,6 +174,7 @@ namespace chat {
     void ChatClient::cancel() noexcept {
         http_->cancel();
         sink_ = nullptr;
+        cancelled_ = true;
         finished_ = true;
     }
 
@@ -165,9 +188,30 @@ namespace chat {
         }
 
         finished_ = true;
+        deliverFinished();
+    }
 
-        if (sink_) {
+    void ChatClient::deliverFinished() {
+        if (delivered_) {
+            return;
+        }
+
+        delivered_ = true;
+
+        if (sink_ != nullptr) {
             sink_->onChatFinished(stl::StringView(finishReason_));
+        }
+    }
+
+    void ChatClient::deliverErrorText(stl::StringView message) {
+        if (delivered_) {
+            return;
+        }
+
+        delivered_ = true;
+
+        if (sink_ != nullptr) {
+            sink_->onChatError(message);
         }
     }
 
@@ -178,27 +222,30 @@ namespace chat {
 
         errored_ = true;
         http_->cancel();
-
-        if (sink_) {
-            if (message.empty()) {
-                message = stl::StringView(u8"transport error");
-            }
-
-            sink_->onChatError(message);
-        }
+        deliverErrorText(message.empty() ? stl::StringView(u8"transport error") : message);
     }
 
     void ChatClient::onHttpBody(stl::StringView bytes) {
-        if (!sink_ || finished_ || errored_) {
+        if (finished_ || errored_ || cancelled_) {
             return;
         }
 
         const u32 code = http_->status();
 
         if (code < 200 || code >= 300) {
+            // An error body is not an event stream: it is parsed once the status
+            // says the request failed, whether or not a sink is bound yet.
             if (errorBody_.used() < maxErrorBody) {
                 const size_t room = maxErrorBody - errorBody_.used();
                 appendBytes(errorBody_, stl::StringView(bytes.data(), bytes.length() < room ? bytes.length() : room));
+            }
+
+            return;
+        }
+
+        if (sink_ == nullptr) {
+            if (pendingBody_.used() < maxPendingBody) {
+                appendBytes(pendingBody_, bytes);
             }
 
             return;
@@ -208,9 +255,24 @@ namespace chat {
     }
 
     void ChatClient::onHttpDone(u32 status, stl::StringView error) {
-        if (!sink_ || finished_ || errored_) {
+        if (finished_ || errored_ || cancelled_) {
             return;
         }
+
+        if (sink_ == nullptr) {
+            // Not delivered yet: bind() replays the body and then finishes.
+            httpDone_ = true;
+            doneStatus_ = status;
+            doneError_.reset();
+            appendBytes(doneError_, error);
+
+            return;
+        }
+
+        handleDone(status, error);
+    }
+
+    void ChatClient::handleDone(u32 status, stl::StringView error) {
 
         if (!error.empty()) {
             failChat(error);
@@ -219,12 +281,10 @@ namespace chat {
         }
 
         if (status < 200 || status >= 300) {
-            const stl::StringView message = errorMessage(stl::StringView(errorBody_), errorText_);
             errored_ = true;
-
-            if (sink_) {
-                sink_->onChatError(message);
-            }
+            // The view points into errorBody_ or into errorText_ used as scratch;
+            // it is reported before anything can touch either again.
+            deliverErrorText(errorMessage(stl::StringView(errorBody_), errorText_));
 
             return;
         }
@@ -237,10 +297,7 @@ namespace chat {
 
         if (parseFailed_ && !sawChunk_ && !anyContent_) {
             errored_ = true;
-
-            if (sink_) {
-                sink_->onChatError(stl::StringView(u8"invalid JSON in the event stream"));
-            }
+            deliverErrorText(stl::StringView(u8"invalid JSON in the event stream"));
 
             return;
         }
@@ -325,18 +382,22 @@ namespace chat {
         sink_ = nullptr;
         body_.reset();
         errorText_.reset();
+        outcomeError_.reset();
+        status_ = 0;
         done_ = false;
+        delivered_ = false;
+        cancelled_ = false;
 
-        return http_->start(stl::StringView(u8"GET"), baseUrl, stl::StringView(u8"/models"), stl::StringView(), error);
+        return http_->start(stl::StringView(u8"GET"), baseUrl, stl::StringView(u8"/models"), stl::StringView(), error, *this);
     }
 
     void ModelsClient::bind(ModelsSink& sink) noexcept {
-        if (done_) {
+        if (cancelled_) {
             return;
         }
 
         sink_ = &sink;
-        http_->bind(*this);
+        deliver();
     }
 
     bool ModelsClient::active() const noexcept {
@@ -346,6 +407,7 @@ namespace chat {
     void ModelsClient::cancel() noexcept {
         http_->cancel();
         sink_ = nullptr;
+        cancelled_ = true;
         done_ = true;
     }
 
@@ -358,20 +420,32 @@ namespace chat {
     }
 
     void ModelsClient::onHttpDone(u32 status, stl::StringView error) {
-        if (!sink_ || done_) {
+        if (done_) {
             return;
         }
 
         done_ = true;
+        status_ = status;
+        outcomeError_.reset();
 
         if (!error.empty()) {
-            sink_->onModelsError(error);
+            appendBytes(outcomeError_, error);
+        } else if (status < 200 || status >= 300) {
+            appendBytes(outcomeError_, errorMessage(stl::StringView(body_), errorText_));
+        }
 
+        deliver();
+    }
+
+    void ModelsClient::deliver() {
+        if (!done_ || delivered_ || cancelled_ || sink_ == nullptr) {
             return;
         }
 
-        if (status < 200 || status >= 300) {
-            sink_->onModelsError(errorMessage(stl::StringView(body_), errorText_));
+        delivered_ = true;
+
+        if (outcomeError_.used() != 0) {
+            sink_->onModelsError(stl::StringView(outcomeError_));
 
             return;
         }

@@ -38,18 +38,13 @@ namespace chat {
         HttpRequest(HttpRequest const &) = delete;
         HttpRequest &operator=(HttpRequest const &) = delete;
 
-        // Binds the sink that receives the body and the completion. Call it
-        // before start() (or right after, in the same tick); the request never
-        // calls a sink it was not given.
-        void bind(HttpSink &sink) noexcept {
-            sink_ = &sink;
-        }
-
         // Parses the URL, builds the request and spawns the fiber. Returns false
         // with a message in `error` for a bad URL or when the runtime cannot make
-        // a socket; everything after the spawn is reported through the sink.
+        // a socket; everything after the spawn is reported through `sink`, which
+        // is bound for the whole life of the request. A request cannot finish
+        // into the void: by the time the fiber runs, the sink is known.
         bool start(stl::StringView method, stl::StringView baseUrl, stl::StringView path,
-                   stl::StringView body, stl::Buffer &error);
+                   stl::StringView body, stl::Buffer &error, HttpSink &sink);
 
         // Closes the socket. The fiber runs on the same thread and is suspended
         // right now, so no callback can be in flight: after cancel() returns, the

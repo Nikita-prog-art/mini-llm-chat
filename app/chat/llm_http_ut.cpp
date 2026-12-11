@@ -72,10 +72,20 @@ namespace {
         }
     };
 
-    struct LocalClient {
+    // The request reports from the moment it starts, so a fast loopback answer
+    // can land before the test binds a sink. This fixture buffers and replays,
+    // which is exactly what the app's clients do with a late bind.
+    struct LocalClient: private HttpSink {
         ObjPool::Ref pool = ObjPool::fromMemory();
         CoroExecutor* exec = CoroExecutor::create(pool.mutPtr(), 1);
         HttpRequest* http = HttpRequest::create(pool.mutPtr(), exec);
+        Buffer seen;
+        Buffer seenError;
+        u32 seenStatus = 0;
+        bool seenDone = false;
+        size_t forwardedBytes = 0;
+        bool forwardedDone = false;
+        HttpSink* out = nullptr;
 
         LocalClient() = default;
 
@@ -90,15 +100,42 @@ namespace {
         }
 
         bool start(StringView method, StringView baseUrl, StringView path, StringView body, Buffer& error) {
-            return http->start(method, baseUrl, path, body, error);
+            return http->start(method, baseUrl, path, body, error, *this);
         }
 
+        void onHttpBody(StringView bytes) override {
+            seen.append(bytes.data(), bytes.length());
+        }
+
+        void onHttpDone(u32 status, StringView error) override {
+            seenStatus = status;
+            seenError.append(error.data(), error.length());
+            seenDone = true;
+
+            if (out != nullptr) {
+                bind(*out);
+            }
+        }
+
+        // Everything the request reported since the last bind, then the
+        // completion once: a test that binds late still sees the whole answer.
         void bind(HttpSink& sink) {
-            http->bind(sink);
+            out = &sink;
+
+            if (seen.used() > forwardedBytes) {
+                auto* bytes = static_cast<const u8*>(seen.data());
+                sink.onHttpBody(StringView(bytes + forwardedBytes, seen.used() - forwardedBytes));
+                forwardedBytes = seen.used();
+            }
+
+            if (seenDone && !forwardedDone) {
+                forwardedDone = true;
+                sink.onHttpDone(seenStatus, StringView(seenError));
+            }
         }
 
         void pump(HttpSink& sink) {
-            http->bind(sink);
+            bind(sink);
         }
 
         bool active() {
@@ -124,8 +161,8 @@ namespace {
         while (monotonicNowUs() < deadline) {
             client.bind(sink);
 
-            if (!client.active()) {
-                return sink.doneCount == 1;
+            if (sink.doneCount == 1) {
+                return true;
             }
 
             sleepMs(1);
@@ -399,7 +436,9 @@ namespace {
         while (monotonicNowUs() < deadline) {
             client.bind(sink);
 
-            if (!client.active()) {
+            // Wait for the delivery, not for active() to fall: the request may
+            // report its last bytes after the socket is already closed.
+            if (sink.finishedCount + sink.errorCount >= 1) {
                 return true;
             }
 
@@ -415,7 +454,9 @@ namespace {
         while (monotonicNowUs() < deadline) {
             client.bind(sink);
 
-            if (!client.active()) {
+            // Wait for the delivery, not for active() to fall: the request may
+            // report its last bytes after the socket is already closed.
+            if (sink.bodyCount + sink.errorCount >= 1) {
                 return true;
             }
 

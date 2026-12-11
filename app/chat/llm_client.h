@@ -53,10 +53,21 @@ namespace chat {
 
         void finishNow();
         void failChat(stl::StringView message);
+        void handleDone(u32 status, stl::StringView error);
+        void deliverErrorText(stl::StringView message);
+        void deliverFinished();
 
         HttpRequest* http_;
         SseDecoder sse_;
         ChatSink* sink_ = nullptr;
+        // A fiber can answer before the frame that binds the sink: bytes and the
+        // completion wait here until bind(), then are replayed in order.
+        stl::Buffer pendingBody_;
+        stl::Buffer doneError_;
+        u32 doneStatus_ = 0;
+        bool httpDone_ = false;
+        bool delivered_ = false;
+        bool cancelled_ = false;
         stl::Buffer errorBody_;
         stl::Buffer errorText_;
         stl::Buffer finishReason_;
@@ -89,10 +100,16 @@ namespace chat {
         void onHttpBody(stl::StringView bytes) override;
         void onHttpDone(u32 status, stl::StringView error) override;
 
+        void deliver();
+
         HttpRequest* http_;
         ModelsSink* sink_ = nullptr;
         stl::Buffer body_;
         stl::Buffer errorText_;
+        stl::Buffer outcomeError_;
+        u32 status_ = 0;
         bool done_ = false;
+        bool delivered_ = false;
+        bool cancelled_ = false;
     };
 }
