@@ -548,32 +548,25 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec) 
   // the fallback for code points the UI face has no glyph for.
   const chatfonts::FontPaths fonts = chatfonts::resolve();
 
-#ifdef _WIN32
-  // Segoe UI + Segoe UI Emoji on Windows (the emoji face is COLR/CPAL).
-  cx::DirectWriteTextBackend uiFace(fonts.primaryPath());
-  cx::DirectWriteTextBackend emojiFace(fonts.emojiPath());
-#else
-  // fontconfig's "sans" + "emoji" (Fontconfig resolves them at run time).
-  cx::SdlTtfBackend uiFace(fonts.primaryPath());
-  cx::SdlTtfBackend emojiFace(fonts.emojiPath());
-#endif
+  // Which backend serves a face is the toolkit's decision (DirectWrite on
+  // Windows, fontconfig/SDL_ttf elsewhere), so the app names a face and gets a
+  // backend: Segoe UI + Segoe UI Emoji on Windows, fontconfig's "sans" + "emoji"
+  // on Linux.
+  cx::TextBackend *uiFace = cx::createTextBackend(pool, fonts.primaryPath());
+  cx::TextBackend *emojiFace = cx::createTextBackend(pool, fonts.emojiPath());
 
   cx::FontChain fontChain;
 
-  if (uiFace.valid()) {
-    fontChain.add(&uiFace);
+  if (uiFace->valid()) {
+    fontChain.add(uiFace);
   }
-  if (emojiFace.valid()) {
-    fontChain.add(&emojiFace);
+  if (emojiFace->valid()) {
+    fontChain.add(emojiFace);
   }
 
-#ifdef _WIN32
   const stl::StringView why =
-      uiFace.lastErrorStep().empty() ? stl::StringView(u8"no font")
-                                     : uiFace.lastErrorStep();
-#else
-  const stl::StringView why = stl::StringView(u8"check fontconfig and CX_FONT_PATH");
-#endif
+      uiFace->lastErrorStep().empty() ? stl::StringView(u8"no font; check fontconfig and CX_FONT_PATH")
+                                      : uiFace->lastErrorStep();
 
   if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
     fprintf(stderr, "fonts: ui=%.*s emoji=%.*s\n",
