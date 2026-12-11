@@ -32,11 +32,16 @@ public:
   ScaledTextBackend(cx::TextBackend const *source, cx::f32 density);
 
   bool match(stl::StringView family) const noexcept override;
+  bool covers(u32 codepoint) const noexcept override;
+  bool hasColor() const noexcept override;
   cx::ShapedText shape(stl::StringView text, cx::TextStyle style,
                        cx::Glyph *glyphs = nullptr,
                        size_t capacity = 0) const noexcept override;
   bool rasterize(cx::ShapedText const &shaped, cx::Point origin, u8 *mask,
                  i32 width, i32 height, i32 stride) const noexcept override;
+  bool rasterizeColor(cx::ShapedText const &shaped, cx::Point origin,
+                      cx::Color textColor, u8 *rgba, i32 width, i32 height,
+                      i32 stride) const noexcept override;
   cx::TextMetrics metrics(cx::TextStyle style) const noexcept override;
 
 private:

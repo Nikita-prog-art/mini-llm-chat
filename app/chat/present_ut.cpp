@@ -22,6 +22,8 @@ struct RecordingBackend : cx::TextBackend {
   mutable cx::f32 lastSize = 0.0f;
   mutable u32 shapeCalls = 0;
   mutable u32 metricsCalls = 0;
+  mutable u32 colorCalls = 0;
+  mutable cx::Color lastColor{};
 
   bool match(stl::StringView) const noexcept override { return true; }
 
@@ -34,6 +36,25 @@ struct RecordingBackend : cx::TextBackend {
 
   bool rasterize(cx::ShapedText const &, cx::Point, u8 *, i32, i32,
                  i32) const noexcept override {
+    return true;
+  }
+
+  bool covers(u32) const noexcept override { return true; }
+
+  bool hasColor() const noexcept override { return true; }
+
+  bool rasterizeColor(cx::ShapedText const &, cx::Point, cx::Color textColor,
+                      u8 *rgba, i32 width, i32 height,
+                      i32 stride) const noexcept override {
+    ++colorCalls;
+    lastColor = textColor;
+
+    for (i32 y = 0; y < height; ++y) {
+      for (i32 x = 0; x < width * 4; ++x) {
+        rgba[y * stride + x] = 0;
+      }
+    }
+
     return true;
   }
 
@@ -160,6 +181,24 @@ STD_TEST_SUITE(ChatPresent) {
     STD_INSIST(scaled.match(StringView(u8"DejaVu Sans")));
     STD_INSIST(scaled.rasterize(cx::ShapedText{}, cx::Point{0.0f, 0.0f},
                                 nullptr, 0, 0, 0));
+  }
+
+  // The presenter scales the display list, not the palette: a color run must
+  // reach the inner backend with its text color and its CALLER geometry intact.
+  STD_TEST(ScaledBackendForwardsColorRuns) {
+    RecordingBackend inner;
+    chatpresent::ScaledTextBackend scaled(&inner, 2.0f);
+
+    u8 rgba[8 * 8 * 4] = {};
+    const cx::Color textColor = cx::rgb(5, 6, 7);
+
+    STD_INSIST(scaled.hasColor());
+    STD_INSIST(scaled.covers(0x1F600u));
+    STD_INSIST(scaled.rasterizeColor(cx::ShapedText{}, cx::Point{1, 2},
+                                     textColor, rgba, 8, 8, 32));
+
+    STD_INSIST(inner.colorCalls == 1);
+    STD_INSIST(inner.lastColor == textColor);
   }
 
   STD_TEST(ScaleDisplayListMapsEveryCommand) {

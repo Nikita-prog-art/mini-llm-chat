@@ -69,6 +69,7 @@ else:
         "glesv2",
         "pango",
         "pangoft2",
+        "fontconfig",
     ):
         system_deps.append(pkg_config(package, required=False))
     # stdwin's hash.cpp picks the system xxhash header when it is installed, so

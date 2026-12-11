@@ -17,6 +17,14 @@ bool ScaledTextBackend::match(stl::StringView family) const noexcept {
   return inner_ != nullptr && inner_->match(family);
 }
 
+bool ScaledTextBackend::covers(u32 codepoint) const noexcept {
+  return inner_ != nullptr && inner_->covers(codepoint);
+}
+
+bool ScaledTextBackend::hasColor() const noexcept {
+  return inner_ != nullptr && inner_->hasColor();
+}
+
 cx::ShapedText ScaledTextBackend::shape(stl::StringView text,
                                         cx::TextStyle style, cx::Glyph *glyphs,
                                         size_t capacity) const noexcept {
@@ -29,6 +37,16 @@ bool ScaledTextBackend::rasterize(cx::ShapedText const &shaped,
                                   cx::Point origin, u8 *mask, i32 width,
                                   i32 height, i32 stride) const noexcept {
   return inner_->rasterize(shaped, origin, mask, width, height, stride);
+}
+
+// The color of a run does not depend on the display density: the list scaling
+// multiplies coordinates and the style size, not the palette.
+bool ScaledTextBackend::rasterizeColor(cx::ShapedText const &shaped,
+                                       cx::Point origin, cx::Color textColor,
+                                       u8 *rgba, i32 width, i32 height,
+                                       i32 stride) const noexcept {
+  return inner_->rasterizeColor(shaped, origin, textColor, rgba, width, height,
+                                stride);
 }
 
 cx::TextMetrics ScaledTextBackend::metrics(cx::TextStyle style) const noexcept {

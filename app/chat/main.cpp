@@ -11,6 +11,7 @@
 // --send, which makes it a deterministic visual and protocol gate.
 
 #include <app/chat/app.h>
+#include <app/chat/fonts.h>
 #include <app/chat/present.h>
 
 #include <mol/bricks/bricks.h>
@@ -20,7 +21,6 @@
 #include <windows.h>
 
 #include <mol/host/win32.h>
-#include <mol/text/sdl_ttf/embedded_font.h>
 #else
 #include <mol/host/sdl3.h>
 #endif
@@ -32,6 +32,7 @@
 #else
 #include <mol/text/sdl_ttf/ttf.h>
 #endif
+#include <mol/text/chain.h>
 #include <mol/time/clock.h>
 #include <mol/view/view.h>
 
@@ -164,47 +165,7 @@ bool captureWindow(cx::Host &host, stl::StringView path) {
 
   return cx::Win32Host::writeBmp(stl::StringView(pathZ), capture.canvas);
 }
-namespace {
-// DirectWrite loads a font through a file path, and the .exe carries the
-// committed TTF inside libmol. Write those bytes to %TEMP% once and use that
-// path, so a plain `chat.exe` has real glyphs without CX_DWRITE_FONT.
-stl::Buffer stageEmbeddedFont() {
-  char tempDir[MAX_PATH] = {};
-  const DWORD dirLength = GetTempPathA(MAX_PATH, tempDir);
 
-  if (dirLength == 0 || dirLength >= MAX_PATH) {
-    return stl::Buffer();
-  }
-
-  stl::Buffer path;
-
-  path.append(tempDir, dirLength);
-  path.append("mini-llm-chat-DejaVuSans.ttf",
-              sizeof("mini-llm-chat-DejaVuSans.ttf") - 1);
-  path.cStr();
-
-  const cx::FontBlob blob = cx::embeddedDejaVuSans();
-
-  if (blob.data == nullptr || blob.size == 0) {
-    return stl::Buffer();
-  }
-
-  FILE *file = fopen(reinterpret_cast<const char *>(path.data()), "wb");
-
-  if (file == nullptr) {
-    return stl::Buffer();
-  }
-
-  const size_t written = fwrite(blob.data, 1, blob.size, file);
-
-  if (fclose(file) != 0 || written != blob.size) {
-    remove(reinterpret_cast<const char *>(path.data()));
-    return stl::Buffer();
-  }
-
-  return path;
-}
-} // namespace
 #endif
 
 // Runs the frame loop's CPU half: build, pump until the requested work
@@ -546,45 +507,46 @@ int main(int argc, char **argv) {
   // bricks read the theme tokens while constructing.
   cx::setTheme(cx::ThemeKind::Dark);
 
+  // No font file ships with the app: the typography comes from the system. A
+  // single face cannot cover both the UI (Latin, Cyrillic) and color emoji, so
+  // the app builds a chain: the system UI face first, the system emoji face as
+  // the fallback for code points the UI face has no glyph for.
+  const chatfonts::FontPaths fonts = chatfonts::resolve();
+
 #ifdef _WIN32
-  // Windows has no SDL and no DejaVu family: the DirectWrite backend reads the
-  // committed TTF. CX_DWRITE_FONT may point at a Windows-visible copy (win.sh
-  // stages one); otherwise the backend falls back to its __FILE__ path, which a
-  // Windows process cannot read from a WSL checkout.
-  stl::Buffer stagedFont;
-  stl::StringView fontPath = cx::DirectWriteTextBackend::defaultFontPath();
-  const char *overridePath = getenv("CX_DWRITE_FONT");
-
-  if (overridePath != nullptr && overridePath[0] != '\0') {
-    fontPath = stl::StringView(overridePath);
-  } else {
-    stagedFont = stageEmbeddedFont();
-
-    if (!stagedFont.empty()) {
-      stagedFont.cStr();
-      fontPath = stl::StringView(stagedFont);
-    }
-  }
-
-  cx::DirectWriteTextBackend dwrite(fontPath);
-
-  if (dwrite.valid()) {
-    cx::setBricksTextBackend(&dwrite);
-  } else {
-    fprintf(
-        stderr,
-        "chat: DirectWrite unavailable (%s), painting through the stub\n",
-        dwrite.lastErrorStep().empty()
-            ? "no font"
-            : reinterpret_cast<const char *>(dwrite.lastErrorStep().data()));
-  }
+  // Segoe UI + Segoe UI Emoji on Windows (the emoji face is COLR/CPAL).
+  cx::DirectWriteTextBackend uiFace(fonts.primaryPath());
+  cx::DirectWriteTextBackend emojiFace(fonts.emojiPath());
 #else
-  cx::SdlTtfBackend ttf;
-
-  if (ttf.valid()) {
-    cx::setBricksTextBackend(&ttf);
-  }
+  // fontconfig's "sans" + "emoji" (Fontconfig resolves them at run time).
+  cx::SdlTtfBackend uiFace(fonts.primaryPath());
+  cx::SdlTtfBackend emojiFace(fonts.emojiPath());
 #endif
+
+  cx::FontChain fontChain;
+
+  if (uiFace.valid()) {
+    fontChain.add(&uiFace);
+  }
+  if (emojiFace.valid()) {
+    fontChain.add(&emojiFace);
+  }
+
+#ifdef _WIN32
+  const stl::StringView why =
+      uiFace.lastErrorStep().empty() ? stl::StringView(u8"no font")
+                                     : uiFace.lastErrorStep();
+#else
+  const stl::StringView why = stl::StringView(u8"check fontconfig and CX_FONT_PATH");
+#endif
+
+  if (fontChain.valid()) {
+    cx::setBricksTextBackend(&fontChain);
+  } else {
+    fprintf(stderr, "chat: no usable system font (%.*s), painting through the stub\n",
+            static_cast<int>(why.length()),
+            reinterpret_cast<const char *>(why.data()));
+  }
 
   if (headless) {
     cx::HeadlessHost host(

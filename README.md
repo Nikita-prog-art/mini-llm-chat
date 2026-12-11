@@ -122,11 +122,37 @@ nix-shell -p "$nix_clang" --run '
 ./.build-win/app/chat.exe --headless --demo --shot=.tmp/win.bmp
 ```
 
-Windows has no "DejaVu Sans" family, so DirectWrite needs a readable TTF. The
-`.exe` carries the committed font inside libmol and writes it to
-`%TEMP%\mini-llm-chat-DejaVuSans.ttf` on start, so it works with no setup.
-`CX_DWRITE_FONT` (a Windows-visible path) still overrides that staged copy, e.g.
-to point at a UNC copy inside the checkout.
+Fonts come from the system, never from the checkout: the app is a chain of two
+faces (see [Typography](#typography)). On Windows that is Segoe UI plus Segoe UI
+Emoji from `%WINDIR%\Fonts`; `CX_DWRITE_FONT` and `CX_DWRITE_EMOJI_FONT` (Windows
+paths) override them, e.g. to test another face.
+
+## Typography
+
+No font file ships with the app (the DejaVu copy under `mol/text/sdl_ttf` is the
+cxmol library's own test font, not part of `chat`). The app builds a
+`cx::FontChain` from the system faces:
+
+| Platform | UI face | Emoji face |
+| --- | --- | --- |
+| Windows | `%WINDIR%\Fonts\segoeui.ttf` (Segoe UI) | `%WINDIR%\Fonts\seguiemj.ttf` (COLR/CPAL) |
+| Linux | fontconfig `sans` | fontconfig `emoji` (Noto Color Emoji) |
+
+The chain picks a face per cluster by coverage (`covers()`) and rasterizes each
+face group separately, so a Cyrillic + emoji line costs nothing extra until the
+line actually mixes faces; a run one face covers is a pass-through. Runs with
+color glyphs take the premultiplied RGBA path (`rasterizeColor()`): palette
+layers on Windows, FreeType BGRA bitmaps on Linux, both alpha-blended over the
+canvas. A system without an emoji font is not an error, emoji then come out as
+the UI face's `.notdef`, and the chain drops the duplicate match instead of
+shaping the same face twice.
+
+Overrides (first one wins over the platform lookup):
+
+| Variable | Linux | Windows |
+| --- | --- | --- |
+| UI face | `CX_FONT_PATH` | `CX_DWRITE_FONT` |
+| Emoji face | `CX_EMOJI_FONT_PATH` | `CX_DWRITE_EMOJI_FONT` |
 
 ## Tests
 
@@ -137,7 +163,7 @@ CHAT_LLM_TEST=1 ./.build/tst/test -f LlmHttp # live safeproxy checks
 ./.build/tst/test -f ChatStore               # persistence round-trip
 
 # the toolkit's own suite, from the submodule:
-(cd third_party/cxmol && LDFLAGS=-lxxhash ./build -j 20 && ./.build/tst/test)
+(cd third_party/cxmol && ./build -j 20 test && ./.build/tst/test)
 ```
 
 `./chat` and `./test` in the repository root are convenience links the build
@@ -173,6 +199,8 @@ wrapped bubbles and pins itself to the bottom.
 `block`, `Paragraph` and `TextArea` did not exist in cxmol, and the chat input
 and message body need them:
 
+* [`mol/text/chain.h`](third_party/cxmol/mol/text/chain.h) — the font chain: one
+  face per cluster, color runs (the app's system fonts)
 * [`mol/text/block.h`](third_party/cxmol/mol/text/block.h) — multi-line/wrapped
   line layout on top of `TextBackend::breakLines`: one paragraph per `\n`
   (a trailing newline yields a final empty line), greedy wrapping, line metrics,
