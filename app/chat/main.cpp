@@ -17,6 +17,7 @@
 #include <mol/bricks/bricks.h>
 #include <std/mem/obj_pool.h>
 #include <std/thr/coro.h>
+#include <std/thr/io_reactor.h>
 #include <mol/host/headless.h>
 #include <mol/host/host.h>
 #ifdef _WIN32
@@ -296,7 +297,8 @@ bool captureWindow(cx::Host &, stl::StringView) { return false; }
 #endif
 
 int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
-                   stl::StringView windowShot, u64 windowShotDelayMs) {
+                   stl::StringView windowShot, u64 windowShotDelayMs,
+                   stl::CoroExecutor *exec) {
   cx::DrawList list;
   chatpresent::Presenter presenter;
   const u64 started = cx::nowUs();
@@ -400,7 +402,14 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
       } else {
         app.viewRoot().frame().run();
       }
+    } else if (app.busy()) {
+      // A request is in flight: park the fiber, not the thread, so the driver
+      // keeps ticking the executor and the request fiber makes progress. Window
+      // events are drained when this fiber resumes at the deadline.
+      exec->io()->sleep(app.viewRoot().frame().nextDeadline());
     } else {
+      // Nothing to run: block until a real event arrives, so an idle window
+      // costs nothing.
       host.wait(app.viewRoot().frame().nextDeadline());
     }
   }
@@ -414,7 +423,7 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
 // executor's worker, and a request can later park on IO without blocking it.
 // main() only starts that worker and waits for the app fiber to return.
 namespace {
-int appMain(int argc, char **argv) {
+int appMain(int argc, char **argv, stl::CoroExecutor *exec) {
   stl::StringView shotPath;
   // defaultPath() returns a Buffer by value: binding a StringView to it would
   // dangle as soon as the temporary died, and the app would then save into
@@ -667,23 +676,34 @@ int appMain(int argc, char **argv) {
     windowShotDelayMs = windowShotDelayMs * 10 + (digit - u8'0');
   }
 
-  return runInteractive(host, app, demo, windowShot, windowShotDelayMs);
+  return runInteractive(host, app, demo, windowShot, windowShotDelayMs, exec);
 }
 } // namespace
 
 int main(int argc, char **argv) {
   stl::ObjPool::Ref pool = stl::ObjPool::fromMemory();
-  stl::CoroExecutor *exec = stl::CoroExecutor::create(pool.mutPtr(), 1);
-  int result = 2;
 
-  // A fiber stack, not a heap object: the app fiber lives until it returns and
-  // its stack dies with the pool. 2 MiB leaves room for the paragraph layout
-  // and the raster scratch of the biggest window.
+  // The window, the GL context and every text backend belong to the thread that
+  // created them, so the executor runs on this one: main() ticks it and nothing
+  // ever resumes a fiber on a foreign thread.
+  stl::MainExecutor *mainExec = stl::MainExecutor::create(pool.mutPtr());
+  stl::CoroExecutor *exec = mainExec->coro();
+  int result = 2;
+  bool done = false;
+
+  // A fiber stack from the pool: the app fiber lives until it returns, and its
+  // stack dies with the pool. 2 MiB leaves room for the paragraph layout and the
+  // raster scratch of the biggest window.
   exec->spawnRun(stl::SpawnParams()
                      .setStack(pool.mutPtr(), 2u << 20)
-                     .setRunable([&result, argc, argv] { result = appMain(argc, argv); }));
+                     .setRunable([&result, &done, argc, argv, exec] {
+                       result = appMain(argc, argv, exec);
+                       done = true;
+                     }));
 
-  exec->join();
+  while (!done) {
+    mainExec->pollOnce(cx::nowUs() + 16000);
+  }
 
   return result;
 }
