@@ -641,26 +641,18 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec) 
                        density, exec);
   }
 
-#ifdef _WIN32
-  // Win32Host creates its window hidden: an interactive app shows it.
-  cx::Win32Host host(
-      cx::HostConfig{u8"mini-llm-chat", cx::Size{width, height}, 1.0f});
+  // The pool owns the window: it lives exactly as long as the arena, and the
+  // app names no platform.
+  cx::Host *hostPtr = cx::createHost(
+      pool, cx::HostConfig{u8"mini-llm-chat", cx::Size{width, height}, 1.0f});
 
-  if (!host.available()) {
-    fprintf(stderr, "chat: cannot create the Win32 window (GetLastError=%lu)\n",
-            static_cast<unsigned long>(GetLastError()));
-    return 2;
-  }
-#else
-  cx::SDL3Host host(
-      cx::HostConfig{u8"mini-llm-chat", cx::Size{width, height}, 1.0f});
-
-  if (!host.available()) {
+  if (hostPtr == nullptr || !hostPtr->available()) {
     fprintf(stderr,
             "chat: no window (no display); run with --headless instead\n");
     return 2;
   }
-#endif
+
+  cx::Host &host = *hostPtr;
 
   host.show();
 

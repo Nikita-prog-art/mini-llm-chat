@@ -104,10 +104,12 @@ private:
 
   chatui::ChatRoot *ui_ = nullptr;
 
+  // The clients live in the pool the app was given; modelsPool_ backs the
+  // interned model ids and is created first so they can point at it.
+  stl::ObjPool::Ref modelsPool_;
+
   chat::ChatClient chatClient_;
   chat::ModelsClient modelsClient_;
-
-  stl::ObjPool::Ref modelsPool_;
   stl::Vector<stl::StringView> models_{};
 
   chat::Message *streamingMessage_ = nullptr;
