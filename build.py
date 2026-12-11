@@ -112,7 +112,10 @@ def check_stdwin_archive(archive):
     if not os.path.isdir(std):
         return
 
-    stamp = os.path.getmtime(archive)
+    # The archive is a link into the build's content-addressed store, and a build
+    # that changes nothing keeps the same target file: the link's own timestamp is
+    # what says "the library was rebuilt after this source was edited".
+    stamp = os.lstat(archive).st_mtime
     newest = None
 
     for dirpath, _, names in os.walk(std):
