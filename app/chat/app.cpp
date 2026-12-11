@@ -6,9 +6,12 @@
 
 namespace chatapp {
 ChatApp::ChatApp(cx::ViewRoot &root, stl::StringView baseUrl,
-                 stl::StringView statePath)
+                 stl::StringView statePath, stl::ObjPool *pool,
+                 stl::CoroExecutor *exec)
     : root_(root), baseUrl_(baseUrl), statePath_(statePath),
-      modelsPool_(stl::ObjPool::fromMemory()) {
+      modelsPool_(stl::ObjPool::fromMemory()),
+      chatClient_((pool ? pool : modelsPool_.mutPtr()), exec),
+      modelsClient_((pool ? pool : modelsPool_.mutPtr()), exec) {
   // Load the saved document next to the running program; the path is a
   // parameter so tests and screenshots use a throwaway state.
   if (!statePath_.empty()) {
@@ -61,12 +64,12 @@ bool ChatApp::busy() const noexcept {
   return chatClient_.active() || modelsClient_.active();
 }
 
-void ChatApp::pump() {
+void ChatApp::bind() {
   if (modelsClient_.active()) {
-    modelsClient_.pump(*this);
+    modelsClient_.bind(*this);
   }
   if (chatClient_.active()) {
-    chatClient_.pump(*this);
+    chatClient_.bind(*this);
   }
 }
 

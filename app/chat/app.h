@@ -22,8 +22,10 @@ class ChatApp : public chatui::AppActions,
                 private chat::ChatSink,
                 private chat::ModelsSink {
 public:
+  // `pool` and `exec` own the network fibers and must outlive the app.
   ChatApp(cx::ViewRoot &root, stl::StringView baseUrl,
-          stl::StringView statePath);
+          stl::StringView statePath, stl::ObjPool *pool,
+          stl::CoroExecutor *exec);
   ~ChatApp() override;
 
   ChatApp(const ChatApp &) = delete;
@@ -32,10 +34,11 @@ public:
   // Builds the view tree and starts the model-list request.
   void build();
 
-  // Drains both clients (never blocks: poll with a zero timeout).
-  void pump();
+  // Points both clients at this object as their sink. The requests themselves
+  // run as fibers, so this never blocks and never polls.
+  void bind();
 
-  // Brings the view tree in sync with the store; call after pump() and
+  // Brings the view tree in sync with the store; call after bind() and
   // before arranging the frame.
   void sync();
 
@@ -101,8 +104,8 @@ private:
 
   chatui::ChatRoot *ui_ = nullptr;
 
-  chat::ChatClient chatClient_{};
-  chat::ModelsClient modelsClient_{};
+  chat::ChatClient chatClient_;
+  chat::ModelsClient modelsClient_;
 
   stl::ObjPool::Ref modelsPool_;
   stl::Vector<stl::StringView> models_{};

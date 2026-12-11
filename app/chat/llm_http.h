@@ -1,14 +1,25 @@
 #pragma once
 
-// A single-request, non-blocking HTTP/1.1 client for the loopback safeproxy.
+// One HTTP/1.1 request, run as a fiber on the executor's IO reactor.
 //
-// The caller owns the frame loop: start() prepares and begins the request,
-// then pump() is called every frame until active() becomes false. pump() never
-// blocks (zero-millisecond polls only). Only plain http:// is supported.
+// connect, send, recv and the body framing are ordinary blocking calls: inside a
+// fiber they park it on the reactor instead of the thread, so the frame loop
+// keeps painting while the proxy answers and the code stays a straight line
+// instead of a state machine. Only plain http:// is supported.
+//
+// Lifetime: the request object and its transient state come from the caller's
+// pool; the fiber runs on the caller's executor and reports through the sink.
+// start() returns before any callback runs, and the sink is only called from the
+// executor's own thread, so a UI never needs a hand-off queue.
 
 #include <std/lib/buffer.h>
 #include <std/str/view.h>
 #include <std/sys/types.h>
+
+namespace stl {
+    class ObjPool;
+    struct CoroExecutor;
+}
 
 namespace chat {
     struct HttpSink {
@@ -17,77 +28,56 @@ namespace chat {
         virtual void onHttpDone(u32 status, stl::StringView error) = 0;
     };
 
-    class HttpClient {
+    class HttpRequest {
     public:
-        enum class State : u8 {
-            Idle,
-            Connecting,
-            Sending,
-            Receiving,
-            Done,
-            Failed
-        };
+        struct Impl;
 
-        HttpClient() noexcept;
-        ~HttpClient();
+        // Allocated from `pool` and run on `exec`, which must outlive it.
+        static HttpRequest *create(stl::ObjPool *pool, stl::CoroExecutor *exec);
 
-        HttpClient(HttpClient const&) = delete;
-        HttpClient& operator=(HttpClient const&) = delete;
+        HttpRequest(HttpRequest const &) = delete;
+        HttpRequest &operator=(HttpRequest const &) = delete;
 
-        bool start(stl::StringView method, stl::StringView baseUrl, stl::StringView path, stl::StringView body, stl::Buffer& error);
-        void pump(HttpSink& sink);
+        // Binds the sink that receives the body and the completion. Call it
+        // before start() (or right after, in the same tick); the request never
+        // calls a sink it was not given.
+        void bind(HttpSink &sink) noexcept {
+            sink_ = &sink;
+        }
 
-        bool active() const noexcept;
-        State state() const noexcept;
-        u32 status() const noexcept;
-        size_t bodyBytes() const noexcept;
+        // Parses the URL, builds the request and spawns the fiber. Returns false
+        // with a message in `error` for a bad URL or when the runtime cannot make
+        // a socket; everything after the spawn is reported through the sink.
+        bool start(stl::StringView method, stl::StringView baseUrl, stl::StringView path,
+                   stl::StringView body, stl::Buffer &error);
+
+        // Closes the socket. The fiber runs on the same thread and is suspended
+        // right now, so no callback can be in flight: after cancel() returns, the
+        // sink is never called again for this request.
         void cancel() noexcept;
 
-    private:
-        enum class BodyFraming : u8 {
-            None,
-            ContentLength,
-            Chunked,
-            UntilClose
-        };
-        enum class ChunkState : u8 {
-            Size,
-            Data,
-            DataCrlf,
-            Trailers,
-            Done
-        };
+        bool active() const noexcept {
+            return active_;
+        }
 
-        int fd_ = -1;
-        State state_ = State::Idle;
+        u32 status() const noexcept {
+            return status_;
+        }
+
+        size_t bodyBytes() const noexcept {
+            return bodyBytes_;
+        }
+
+        // Public only so that ObjPool::make can reach it; create() is the way in.
+        HttpRequest(stl::ObjPool *pool, stl::CoroExecutor *exec) noexcept;
+
+    private:
+        stl::CoroExecutor *exec_ = nullptr;
+        Impl *impl_ = nullptr;
+        HttpSink *sink_ = nullptr;
+        bool active_ = false;
+        bool cancelled_ = false;
         u32 status_ = 0;
         size_t bodyBytes_ = 0;
-        // A refused loopback port answers instantly, but a filtered one can drop
-        // the SYN forever; the pump fails the request after this budget.
-        u64 connectStartedUs_ = 0;
-
-        stl::Buffer request_;
-        size_t sendOffset_ = 0;
-        stl::Buffer inbox_;
-        stl::Buffer errorText_;
-
-        bool headerDone_ = false;
-        bool doneNotified_ = false;
-        BodyFraming framing_ = BodyFraming::None;
-        ChunkState chunk_ = ChunkState::Size;
-        u64 remaining_ = 0;
-
-        u8 rx_[16384];
-
-        void closeFd() noexcept;
-        bool parseHead(stl::StringView block) noexcept;
-        bool processInbox(HttpSink& sink);
-        bool chunkStep(HttpSink& sink, bool& progress);
-        void consume(size_t n) noexcept;
-        void complete(HttpSink& sink);
-        void fail(HttpSink& sink, stl::StringView message);
-        void failErrno(HttpSink& sink, stl::StringView what, int err);
-        bool bodyComplete() const noexcept;
-        bool handleEof(HttpSink& sink);
     };
 }

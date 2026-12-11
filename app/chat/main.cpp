@@ -191,7 +191,7 @@ bool captureWindow(cx::Host &host, stl::StringView path) {
 // settles, paint once.
 int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
                 stl::StringView send, stl::StringView shotPath, bool settings,
-                u64 stopMs, cx::f32 density) {
+                u64 stopMs, cx::f32 density, stl::CoroExecutor *exec) {
   cx::DrawList list;
   cx::DrawList scratch;
   chatpresent::CanvasBuffer frame;
@@ -225,7 +225,7 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
     while (host.poll(pendingEvent)) {
     }
 
-    app.pump();
+    app.bind();
     app.sync();
 
     static u64 debugIterations = 0;
@@ -252,7 +252,9 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
     }
 
     if (app.busy()) {
-      host.wait(cx::nowUs() + 2000);
+      // The request runs as a fiber on this executor: park this fiber so the
+      // driver can tick the request, instead of blocking the thread.
+      exec->io()->sleep(cx::nowUs() + 2000);
     }
   }
 
@@ -338,7 +340,7 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
       break;
     }
 
-    app.pump();
+    app.bind();
     app.sync();
 
     if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
@@ -423,7 +425,7 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
 // executor's worker, and a request can later park on IO without blocking it.
 // main() only starts that worker and waits for the app fiber to return.
 namespace {
-int appMain(int argc, char **argv, stl::CoroExecutor *exec) {
+int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec) {
   stl::StringView shotPath;
   // defaultPath() returns a Buffer by value: binding a StringView to it would
   // dangle as soon as the temporary died, and the app would then save into
@@ -593,7 +595,7 @@ int appMain(int argc, char **argv, stl::CoroExecutor *exec) {
     cx::HeadlessHost host(
         cx::HostConfig{u8"mini-llm-chat", cx::Size{width, height}, 1.0f});
     cx::ViewRoot root;
-    chatapp::ChatApp app(root, baseUrl, statePath);
+    chatapp::ChatApp app(root, baseUrl, statePath, pool, exec);
     u64 stopMs = 0;
 
     for (size_t i = 0; i < stopMsText.length(); ++i) {
@@ -636,7 +638,7 @@ int appMain(int argc, char **argv, stl::CoroExecutor *exec) {
     }
 
     return runHeadless(host, app, demo, send, shotPath, settings, stopMs,
-                       density);
+                       density, exec);
   }
 
 #ifdef _WIN32
@@ -663,7 +665,7 @@ int appMain(int argc, char **argv, stl::CoroExecutor *exec) {
   host.show();
 
   cx::ViewRoot root;
-  chatapp::ChatApp app(root, baseUrl, statePath);
+  chatapp::ChatApp app(root, baseUrl, statePath, pool, exec);
 
   u64 windowShotDelayMs = 0;
 
@@ -696,14 +698,19 @@ int main(int argc, char **argv) {
   // raster scratch of the biggest window.
   exec->spawnRun(stl::SpawnParams()
                      .setStack(pool.mutPtr(), 2u << 20)
-                     .setRunable([&result, &done, argc, argv, exec] {
-                       result = appMain(argc, argv, exec);
+                     .setRunable([&pool, &result, &done, argc, argv, exec] {
+                       result = appMain(argc, argv, pool.mutPtr(), exec);
                        done = true;
                      }));
 
   while (!done) {
     mainExec->pollOnce(cx::nowUs() + 16000);
   }
+
+  // The app cancelled its requests on the way out: those fibers still have to
+  // reach their end, and they may touch objects that live in this pool. Keep
+  // ticking until none is left, then the pool can go.
+  exec->join();
 
   return result;
 }

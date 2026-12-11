@@ -1,7 +1,8 @@
 #pragma once
 
 // Chat-completions (OpenAI-compatible streaming deltas) and model-list clients
-// layered on HttpClient, SseDecoder and JsonDoc. The caller pumps every frame.
+// layered on HttpRequest, SseDecoder and JsonDoc. The request runs as a fiber;
+// bind() only says where its callbacks go.
 
 #include "llm_http.h"
 #include "sse.h"
@@ -9,6 +10,11 @@
 #include <std/lib/buffer.h>
 #include <std/str/view.h>
 #include <std/sys/types.h>
+
+namespace stl {
+    class ObjPool;
+    struct CoroExecutor;
+}
 
 namespace chat {
     struct WireMessage {
@@ -26,11 +32,15 @@ namespace chat {
 
     class ChatClient: private HttpSink, private SseSink {
     public:
-        ChatClient() noexcept;
+        ChatClient(stl::ObjPool* pool, stl::CoroExecutor* exec) noexcept;
         ~ChatClient();
 
+        // Binds the sink the request reports to. Its callbacks run on the
+        // executor's thread between frames, so the binding lasts until the next
+        // one: it is not scoped to a frame any more.
+        void bind(ChatSink& sink) noexcept;
+
         bool start(stl::StringView baseUrl, stl::StringView model, stl::StringView systemPrompt, WireMessage const* messages, size_t count, stl::Buffer& error);
-        void pump(ChatSink& sink);
 
         bool active() const noexcept;
         void cancel() noexcept;
@@ -44,7 +54,7 @@ namespace chat {
         void finishNow();
         void failChat(stl::StringView message);
 
-        HttpClient http_;
+        HttpRequest* http_;
         SseDecoder sse_;
         ChatSink* sink_ = nullptr;
         stl::Buffer errorBody_;
@@ -65,11 +75,12 @@ namespace chat {
 
     class ModelsClient: private HttpSink {
     public:
-        ModelsClient() noexcept;
+        ModelsClient(stl::ObjPool* pool, stl::CoroExecutor* exec) noexcept;
         ~ModelsClient();
 
+        void bind(ModelsSink& sink) noexcept;
+
         bool start(stl::StringView baseUrl, stl::Buffer& error);
-        void pump(ModelsSink& sink);
 
         bool active() const noexcept;
         void cancel() noexcept;
@@ -78,7 +89,7 @@ namespace chat {
         void onHttpBody(stl::StringView bytes) override;
         void onHttpDone(u32 status, stl::StringView error) override;
 
-        HttpClient http_;
+        HttpRequest* http_;
         ModelsSink* sink_ = nullptr;
         stl::Buffer body_;
         stl::Buffer errorText_;

@@ -90,7 +90,8 @@ namespace chat {
         }
     }
 
-    ChatClient::ChatClient() noexcept {
+    ChatClient::ChatClient(stl::ObjPool* pool, stl::CoroExecutor* exec) noexcept
+        : http_(HttpRequest::create(pool, exec)) {
     }
 
     ChatClient::~ChatClient() {
@@ -98,7 +99,7 @@ namespace chat {
     }
 
     bool ChatClient::start(stl::StringView baseUrl, stl::StringView model, stl::StringView systemPrompt, WireMessage const* messages, size_t count, stl::Buffer& error) {
-        http_.cancel();
+        http_->cancel();
         sse_.reset();
         sink_ = nullptr;
         errorBody_.reset();
@@ -132,31 +133,30 @@ namespace chat {
 
         appendBytes(body, u8"]}");
 
-        return http_.start(stl::StringView(u8"POST"), baseUrl, stl::StringView(u8"/chat/completions"), stl::StringView(body), error);
+        return http_->start(stl::StringView(u8"POST"), baseUrl, stl::StringView(u8"/chat/completions"), stl::StringView(body), error);
     }
 
-    void ChatClient::pump(ChatSink& sink) {
+    void ChatClient::bind(ChatSink& sink) noexcept {
         if (finished_ || errored_) {
             return;
         }
 
         sink_ = &sink;
-        http_.pump(*this);
-        sink_ = nullptr;
+        http_->bind(*this);
     }
 
     bool ChatClient::active() const noexcept {
-        return http_.active() && !finished_ && !errored_;
+        return http_->active() && !finished_ && !errored_;
     }
 
     void ChatClient::cancel() noexcept {
-        http_.cancel();
+        http_->cancel();
         sink_ = nullptr;
         finished_ = true;
     }
 
     u32 ChatClient::status() const noexcept {
-        return http_.status();
+        return http_->status();
     }
 
     void ChatClient::finishNow() {
@@ -177,7 +177,7 @@ namespace chat {
         }
 
         errored_ = true;
-        http_.cancel();
+        http_->cancel();
 
         if (sink_) {
             if (message.empty()) {
@@ -193,7 +193,7 @@ namespace chat {
             return;
         }
 
-        const u32 code = http_.status();
+        const u32 code = http_->status();
 
         if (code < 200 || code >= 300) {
             if (errorBody_.used() < maxErrorBody) {
@@ -312,7 +312,8 @@ namespace chat {
         }
     }
 
-    ModelsClient::ModelsClient() noexcept {
+    ModelsClient::ModelsClient(stl::ObjPool* pool, stl::CoroExecutor* exec) noexcept
+        : http_(HttpRequest::create(pool, exec)) {
     }
 
     ModelsClient::~ModelsClient() {
@@ -320,31 +321,30 @@ namespace chat {
     }
 
     bool ModelsClient::start(stl::StringView baseUrl, stl::Buffer& error) {
-        http_.cancel();
+        http_->cancel();
         sink_ = nullptr;
         body_.reset();
         errorText_.reset();
         done_ = false;
 
-        return http_.start(stl::StringView(u8"GET"), baseUrl, stl::StringView(u8"/models"), stl::StringView(), error);
+        return http_->start(stl::StringView(u8"GET"), baseUrl, stl::StringView(u8"/models"), stl::StringView(), error);
     }
 
-    void ModelsClient::pump(ModelsSink& sink) {
+    void ModelsClient::bind(ModelsSink& sink) noexcept {
         if (done_) {
             return;
         }
 
         sink_ = &sink;
-        http_.pump(*this);
-        sink_ = nullptr;
+        http_->bind(*this);
     }
 
     bool ModelsClient::active() const noexcept {
-        return http_.active() && !done_;
+        return http_->active() && !done_;
     }
 
     void ModelsClient::cancel() noexcept {
-        http_.cancel();
+        http_->cancel();
         sink_ = nullptr;
         done_ = true;
     }

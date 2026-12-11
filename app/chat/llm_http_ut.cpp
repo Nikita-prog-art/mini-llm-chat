@@ -7,6 +7,7 @@
 
 #include <std/lib/buffer.h>
 #include <std/mem/obj_pool.h>
+#include <std/thr/coro.h>
 #include <std/str/view.h>
 #include <std/sys/crt.h>
 #include <std/sys/plat.h>
@@ -54,11 +55,74 @@ namespace {
         }
     };
 
-    bool pumpUntilDone(HttpClient& client, BodySink& sink, u32 timeoutMs) {
+    // One request on its own single-worker executor. The fiber runs on that
+    // worker while the test thread polls, exactly like the app's frame loop
+    // ticks its executor, so the tests exercise the shipped path.
+    struct Runtime {
+        ObjPool::Ref pool = ObjPool::fromMemory();
+        CoroExecutor* exec = CoroExecutor::create(pool.mutPtr(), 1);
+
+        Runtime() = default;
+
+        Runtime(Runtime const&) = delete;
+        Runtime& operator=(Runtime const&) = delete;
+
+        ~Runtime() {
+            exec->join();
+        }
+    };
+
+    struct LocalClient {
+        ObjPool::Ref pool = ObjPool::fromMemory();
+        CoroExecutor* exec = CoroExecutor::create(pool.mutPtr(), 1);
+        HttpRequest* http = HttpRequest::create(pool.mutPtr(), exec);
+
+        LocalClient() = default;
+
+        LocalClient(LocalClient const&) = delete;
+        LocalClient& operator=(LocalClient const&) = delete;
+
+        // The request object and its state live in the pool and the fiber runs on
+        // the executor: both must be gone before the pool dies.
+        ~LocalClient() {
+            http->cancel();
+            exec->join();
+        }
+
+        bool start(StringView method, StringView baseUrl, StringView path, StringView body, Buffer& error) {
+            return http->start(method, baseUrl, path, body, error);
+        }
+
+        void bind(HttpSink& sink) {
+            http->bind(sink);
+        }
+
+        void pump(HttpSink& sink) {
+            http->bind(sink);
+        }
+
+        bool active() {
+            return http->active();
+        }
+
+        void cancel() {
+            http->cancel();
+        }
+
+        u32 status() {
+            return http->status();
+        }
+
+        size_t bodyBytes() {
+            return http->bodyBytes();
+        }
+    };
+
+    bool pumpUntilDone(LocalClient& client, BodySink& sink, u32 timeoutMs) {
         const u64 deadline = monotonicNowUs() + (u64)timeoutMs * 1000;
 
         while (monotonicNowUs() < deadline) {
-            client.pump(sink);
+            client.bind(sink);
 
             if (!client.active()) {
                 return sink.doneCount == 1;
@@ -333,7 +397,7 @@ namespace {
         const u64 deadline = monotonicNowUs() + (u64)timeoutMs * 1000;
 
         while (monotonicNowUs() < deadline) {
-            client.pump(sink);
+            client.bind(sink);
 
             if (!client.active()) {
                 return true;
@@ -349,7 +413,7 @@ namespace {
         const u64 deadline = monotonicNowUs() + (u64)timeoutMs * 1000;
 
         while (monotonicNowUs() < deadline) {
-            client.pump(sink);
+            client.bind(sink);
 
             if (!client.active()) {
                 return true;
@@ -370,7 +434,7 @@ STD_TEST_SUITE(LlmHttp) {
 
         RunningServer server(StringView(response), 7);
         Buffer url = makeUrl(server.port());
-        HttpClient client;
+        LocalClient client;
         Buffer error;
 
         STD_INSIST(client.start(u8"GET", StringView(url), u8"/stream", StringView(), error));
@@ -383,7 +447,7 @@ STD_TEST_SUITE(LlmHttp) {
         STD_INSIST(sink.status == 200);
         STD_INSIST(sink.message().empty());
         STD_INSIST(sink.view() == u8"hello world");
-        STD_INSIST(client.state() == HttpClient::State::Done);
+        STD_INSIST(!client.active());
         STD_INSIST(client.bodyBytes() == 11);
         STD_INSIST(client.status() == 200);
     }
@@ -394,7 +458,7 @@ STD_TEST_SUITE(LlmHttp) {
 
         RunningServer server(StringView(response), 3);
         Buffer url = makeUrl(server.port());
-        HttpClient client;
+        LocalClient client;
         Buffer error;
 
         STD_INSIST(client.start(u8"GET", StringView(url), u8"/thing", StringView(), error));
@@ -419,7 +483,7 @@ STD_TEST_SUITE(LlmHttp) {
         char url[64];
         snprintf(url, sizeof(url), "http://127.0.0.1:%u", (unsigned)port);
 
-        HttpClient client;
+        LocalClient client;
         BodySink sink;
         Buffer error;
 
@@ -436,7 +500,7 @@ STD_TEST_SUITE(LlmHttp) {
 
         RunningServer server(StringView(response), 5);
         Buffer url = makeUrl(server.port());
-        HttpClient client;
+        LocalClient client;
         Buffer error;
 
         STD_INSIST(client.start(u8"GET", StringView(url), u8"/close", StringView(), error));
@@ -456,7 +520,7 @@ STD_TEST_SUITE(LlmHttp) {
 
         RunningServer server(StringView(response), 4);
         Buffer url = makeUrl(server.port());
-        HttpClient client;
+        LocalClient client;
         Buffer error;
 
         STD_INSIST(client.start(u8"POST", StringView(url), u8"/v1/chat/completions", u8"{}", error));
@@ -476,7 +540,7 @@ STD_TEST_SUITE(LlmHttp) {
 
         RunningServer server(StringView(response), 4);
         Buffer url = makeUrl(server.port());
-        HttpClient client;
+        LocalClient client;
         Buffer error;
 
         STD_INSIST(client.start(u8"GET", StringView(url), u8"/truncated", StringView(), error));
@@ -496,7 +560,7 @@ STD_TEST_SUITE(LlmHttp) {
 
         RunningServer server(StringView(response), 4);
         Buffer url = makeUrl(server.port());
-        HttpClient client;
+        LocalClient client;
         Buffer error;
 
         STD_INSIST(client.start(u8"GET", StringView(url), u8"/truncated-chunked", StringView(), error));
@@ -509,7 +573,7 @@ STD_TEST_SUITE(LlmHttp) {
     }
 
     STD_TEST(RejectsInvalidUrls) {
-        HttpClient client;
+        LocalClient client;
         Buffer error;
 
         STD_INSIST(!client.start(u8"GET", u8"https://127.0.0.1:8787", u8"/v1/models", StringView(), error));
@@ -532,14 +596,14 @@ STD_TEST_SUITE(LlmHttp) {
         stdClose(probeFd);
 
         Buffer url = makeUrl(port);
-        HttpClient client;
+        LocalClient client;
         Buffer error;
 
         const bool started = client.start(u8"GET", StringView(url), u8"/v1/models", StringView(), error);
 
         if (!started) {
             STD_INSIST(!error.empty());
-            STD_INSIST(client.state() == HttpClient::State::Idle);
+            STD_INSIST(!client.active());
 
             return;
         }
@@ -550,7 +614,7 @@ STD_TEST_SUITE(LlmHttp) {
         STD_INSIST(sink.doneCount == 1);
         STD_INSIST(sink.status == 0);
         STD_INSIST(!sink.message().empty());
-        STD_INSIST(client.state() == HttpClient::State::Failed);
+        STD_INSIST(!client.active());
     }
 
     STD_TEST(CancelStopsFurtherCallbacks) {
@@ -559,7 +623,7 @@ STD_TEST_SUITE(LlmHttp) {
 
         RunningServer server(StringView(response), 4);
         Buffer url = makeUrl(server.port());
-        HttpClient client;
+        LocalClient client;
         Buffer error;
 
         STD_INSIST(client.start(u8"GET", StringView(url), u8"/cancel", StringView(), error));
@@ -568,9 +632,8 @@ STD_TEST_SUITE(LlmHttp) {
 
         client.cancel();
         STD_INSIST(!client.active());
-        STD_INSIST(client.state() == HttpClient::State::Idle);
 
-        client.pump(sink);
+        client.bind(sink);
 
         STD_INSIST(sink.doneCount == 0);
         STD_INSIST(sink.body.empty());
@@ -582,7 +645,8 @@ STD_TEST_SUITE(LlmHttp) {
         }
 
         WireMessage message{StringView(u8"user"), StringView(u8"Reply with exactly: pong")};
-        ChatClient client;
+        Runtime rt;
+        ChatClient client(rt.pool.mutPtr(), rt.exec);
         Buffer error;
 
         STD_INSIST(client.start(u8"http://127.0.0.1:8787", u8"deepseek-v4.1-flash", StringView(), &message, 1, error));
@@ -591,7 +655,7 @@ STD_TEST_SUITE(LlmHttp) {
         const u64 deadline = monotonicNowUs() + 90000000ull;
 
         while (monotonicNowUs() < deadline) {
-            client.pump(sink);
+            client.bind(sink);
 
             if (!client.active()) {
                 break;
@@ -625,7 +689,8 @@ STD_TEST_SUITE(LlmHttp) {
         appendText(url, u8"/v1");
 
         WireMessage message{StringView(u8"user"), StringView(u8"hi")};
-        ChatClient client;
+        Runtime rt;
+        ChatClient client(rt.pool.mutPtr(), rt.exec);
         Buffer error;
 
         STD_INSIST(client.start(StringView(url), u8"deepseek-v4.1-flash", u8"be nice", &message, 1, error));
@@ -649,7 +714,8 @@ STD_TEST_SUITE(LlmHttp) {
         Buffer url = makeUrl(server.port());
 
         WireMessage message{StringView(u8"user"), StringView(u8"hi")};
-        ChatClient client;
+        Runtime rt;
+        ChatClient client(rt.pool.mutPtr(), rt.exec);
         Buffer error;
 
         STD_INSIST(client.start(StringView(url), u8"nope", StringView(), &message, 1, error));
@@ -674,7 +740,8 @@ STD_TEST_SUITE(LlmHttp) {
         Buffer url = makeUrl(server.port());
 
         WireMessage message{StringView(u8"user"), StringView(u8"hi")};
-        ChatClient client;
+        Runtime rt;
+        ChatClient client(rt.pool.mutPtr(), rt.exec);
         Buffer error;
 
         STD_INSIST(client.start(StringView(url), u8"m", StringView(), &message, 1, error));
@@ -694,7 +761,8 @@ STD_TEST_SUITE(LlmHttp) {
         RunningServer server(StringView(response), 5);
         Buffer url = makeUrl(server.port());
 
-        ModelsClient client;
+        Runtime rt;
+        ModelsClient client(rt.pool.mutPtr(), rt.exec);
         Buffer error;
 
         STD_INSIST(client.start(StringView(url), error));
@@ -714,7 +782,8 @@ STD_TEST_SUITE(LlmHttp) {
         RunningServer server(StringView(response), 5);
         Buffer url = makeUrl(server.port());
 
-        ModelsClient client;
+        Runtime rt;
+        ModelsClient client(rt.pool.mutPtr(), rt.exec);
         Buffer error;
 
         STD_INSIST(client.start(StringView(url), error));
