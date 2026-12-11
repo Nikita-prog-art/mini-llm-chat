@@ -23,6 +23,9 @@ build.cxxflags += [
     "-O2",
     "-g",
     "-fno-omit-frame-pointer",
+    # The app reports errors as values (a failed request, a bad URL) and asserts
+    # the rest: no throw, no catch, no unwinding.
+    "-fno-exceptions",
 ]
 if build.target.startswith("x86_64"):
     build.cxxflags += ["-mcx16"]
