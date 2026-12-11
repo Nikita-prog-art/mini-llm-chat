@@ -100,6 +100,16 @@ def stdwin_library():
 
 libstd = stdwin_library()
 
+# The runner hashes a target's sources, not the prebuilt archive it links through
+# ldflags, so a rebuilt libstd.a would never relink the program: staging it
+# through a command target puts the archive's content in the dependency graph.
+staged_libstd = command(
+    inputs=[libstd],
+    outputs=["$(B)/libstd.a"],
+    cmd=["cp", libstd, "$(B)/libstd.a"],
+)
+libstd_staged = "$(B)/libstd.a"
+
 # ---- generated view trees (molc) -------------------------------------------
 # Our trees live under app/; molc scans only that root so cxmol's own trees are
 # not generated a second time.
@@ -224,8 +234,8 @@ chat = program(
     name="chat",
     srcs=["$(S)/app/chat/main.cpp"],
     output=f"$(B)/app/chat{exe_suffix}",
-    deps=[libchat, libmol],
-    ldflags=[libstd],
+    deps=[libchat, libmol, staged_libstd],
+    ldflags=[libstd_staged],
     includes=["$(S)", cxmol, stdwin, "$(B)"],
 )
 
@@ -237,8 +247,8 @@ test = program(
     name="test",
     srcs=["$(S)/third_party/cxmol/tst/test.cpp", *unit_sources],
     output=f"$(B)/tst/test{exe_suffix}",
-    deps=[libchat, libmol],
-    ldflags=[libstd],
+    deps=[libchat, libmol, staged_libstd],
+    ldflags=[libstd_staged],
     includes=["$(S)", cxmol, stdwin, "$(B)"],
 )
 

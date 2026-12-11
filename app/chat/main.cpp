@@ -15,6 +15,8 @@
 #include <app/chat/present.h>
 
 #include <mol/bricks/bricks.h>
+#include <std/mem/obj_pool.h>
+#include <std/thr/coro.h>
 #include <mol/host/headless.h>
 #include <mol/host/host.h>
 #ifdef _WIN32
@@ -407,7 +409,12 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
 }
 } // namespace
 
-int main(int argc, char **argv) {
+// Everything the app does runs on one fiber of a single-worker executor: the
+// thread that owns the window, the GL context and every text backend is the
+// executor's worker, and a request can later park on IO without blocking it.
+// main() only starts that worker and waits for the app fiber to return.
+namespace {
+int appMain(int argc, char **argv) {
   stl::StringView shotPath;
   // defaultPath() returns a Buffer by value: binding a StringView to it would
   // dangle as soon as the temporary died, and the app would then save into
@@ -661,4 +668,22 @@ int main(int argc, char **argv) {
   }
 
   return runInteractive(host, app, demo, windowShot, windowShotDelayMs);
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  stl::ObjPool::Ref pool = stl::ObjPool::fromMemory();
+  stl::CoroExecutor *exec = stl::CoroExecutor::create(pool.mutPtr(), 1);
+  int result = 2;
+
+  // A fiber stack, not a heap object: the app fiber lives until it returns and
+  // its stack dies with the pool. 2 MiB leaves room for the paragraph layout
+  // and the raster scratch of the biggest window.
+  exec->spawnRun(stl::SpawnParams()
+                     .setStack(pool.mutPtr(), 2u << 20)
+                     .setRunable([&result, argc, argv] { result = appMain(argc, argv); }));
+
+  exec->join();
+
+  return result;
 }
