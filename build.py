@@ -70,6 +70,7 @@ else:
         "pango",
         "pangoft2",
         "fontconfig",
+        "harfbuzz",
     ):
         system_deps.append(pkg_config(package, required=False))
     # stdwin's hash.cpp picks the system xxhash header when it is installed, so

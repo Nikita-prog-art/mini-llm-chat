@@ -147,6 +147,16 @@ canvas. A system without an emoji font is not an error, emoji then come out as
 the UI face's `.notdef`, and the chain drops the duplicate match instead of
 shaping the same face twice.
 
+Emoji *sequences* are shaped, not just glyphs: cluster boundaries follow UAX#29
+GB11/GB12-13 (a ZWJ keeps the next base, regional indicators pair up), a cluster
+with emoji presentation goes to the color face, and the platform shaper composes
+it — DirectWrite on Windows, HarfBuzz on Linux for that cluster only (plain text
+keeps the FreeType per-code-point metrics). Flags (`🇷🇺`), keycaps (`1️⃣`) and
+skin tones (`👍🏽`) come out as one glyph on Linux; on Windows Segoe UI Emoji
+simply has no flag images, so a flag shows as its two letters. A sequence the
+font does not carry falls back to the pieces (Noto Color Emoji has a placeholder
+for the ZWJ family).
+
 Overrides (first one wins over the platform lookup):
 
 | Variable | Linux | Windows |
