@@ -153,10 +153,10 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(list.commands()[0].rect.h == 700.0f);
   }
 
-  // A status change must damage the header strip only: the window loop keys the
-  // damage-preserving present off this, and a whole-window damage would make
-  // every token of a stream repaint the full frame.
-  STD_TEST(StatusChangeDamagesOnlyTheHeader) {
+  // A status change must damage the footer caption only: the window loop keys
+  // the damage-preserving present off this, and a whole-window damage would
+  // make every token of a stream repaint the full frame.
+  STD_TEST(StatusChangeDamagesOnlyTheCaption) {
     Harness harness;
 
     harness.sync();
@@ -181,7 +181,7 @@ STD_TEST_SUITE(ChatUi) {
 
     const cx::Rect bounds = damage.bounds();
 
-    STD_INSIST(bounds.y < 60.0f);
+    STD_INSIST(bounds.y > 700.0f);
     STD_INSIST(bounds.h < 60.0f);
     STD_INSIST(bounds.w < 1180.0f);
   }
@@ -217,7 +217,7 @@ STD_TEST_SUITE(ChatUi) {
 
     STD_INSIST(harness.root.paint(damaged));
     STD_INSIST(hasText(damaged, StringView(u8"Working")));
-    STD_INSIST(!hasText(damaged, StringView(u8"System prompt")));
+    STD_INSIST(!hasText(damaged, StringView(u8"Models")));
 
     // What the loop does before presenting: force a complete frame.
     harness.root.invalidate();
@@ -226,18 +226,21 @@ STD_TEST_SUITE(ChatUi) {
     cx::DrawList full;
 
     STD_INSIST(harness.root.paint(full));
-    STD_INSIST(hasText(full, StringView(u8"System prompt")));
+    STD_INSIST(hasText(full, StringView(u8"Models")));
     STD_INSIST(full.size() > damaged.size());
   }
 
-  // A header value wider than its box used to paint over the next label (the
-  // status ended up under the model name at the first, smaller window size).
+  // A value wider than its box is cut with an ellipsis: the title in the
+  // header, the model in the composer chip and the status under the composer
+  // each fit their own box rather than painting over the next label.
   STD_TEST(HeaderTextFitsItsBox) {
     Harness harness;
 
-    harness.store.setModel(StringView(u8"deepseek-v4.1-flash"));
+    harness.store.setModel(
+        StringView(u8"deepseek-v4.1-flash-very-long-preview-name"));
     harness.ui->main()->setStatus(
-        StringView(u8"Waiting for the first token..."), false);
+        StringView(u8"Waiting for the first token from the provider..."),
+        false);
     harness.sync();
 
     const auto findText = [](cx::DrawList const &list, stl::StringView prefix) {
@@ -263,15 +266,14 @@ STD_TEST_SUITE(ChatUi) {
 
     STD_INSIST(model != nullptr);
     STD_INSIST(model->clipped);
-    STD_INSIST(model->text != StringView(u8"deepseek-v4.1-flash"));
+    STD_INSIST(model->text !=
+               StringView(u8"deepseek-v4.1-flash-very-long-preview-name"));
     STD_INSIST(model->text.endsWith(StringView(u8"\xE2\x80\xA6")));
 
-    // No room for the status at 760 px: it must not be painted at all rather
-    // than run under the buttons.
-    STD_INSIST(findText(narrow, StringView(u8"Waiting")) == nullptr);
-
-    // Widening the window restores both full values.
+    // Widening the window restores the full model name. The loop invalidates
+    // before a full frame; the status text itself did not change.
     harness.arrange(1180.0f, 800.0f);
+    harness.root.invalidate();
 
     cx::DrawList wide;
 
@@ -280,7 +282,8 @@ STD_TEST_SUITE(ChatUi) {
     const cx::DrawCommand *fullModel = findText(wide, StringView(u8"deepseek"));
 
     STD_INSIST(fullModel != nullptr);
-    STD_INSIST(fullModel->text == StringView(u8"deepseek-v4.1-flash"));
+    STD_INSIST(fullModel->text ==
+               StringView(u8"deepseek-v4.1-flash-very-long-preview-name"));
     STD_INSIST(findText(wide, StringView(u8"Waiting")) != nullptr);
   }
 
@@ -305,7 +308,7 @@ STD_TEST_SUITE(ChatUi) {
     harness.sync();
     harness.arrange();
 
-    harness.click(harness.ui->sidebar()->child(0));
+    harness.click(harness.ui->sidebar()->newChatButton());
 
     STD_INSIST(harness.actions.newChats == 1);
   }
@@ -320,8 +323,9 @@ STD_TEST_SUITE(ChatUi) {
     harness.sync();
     harness.arrange();
 
-    auto *row = static_cast<chatui::ChatRow *>(harness.ui->sidebar()->child(1));
+    auto *row = harness.ui->sidebar()->chatRow(0);
 
+    STD_INSIST(row != nullptr);
     STD_INSIST(row->titleButton() != nullptr);
     STD_INSIST(harness.store.active() == 1);
 
@@ -337,8 +341,9 @@ STD_TEST_SUITE(ChatUi) {
     harness.sync();
     harness.arrange();
 
-    auto *row = static_cast<chatui::ChatRow *>(harness.ui->sidebar()->child(2));
+    auto *row = harness.ui->sidebar()->chatRow(1);
 
+    STD_INSIST(row != nullptr);
     harness.click(row->deleteButton());
 
     STD_INSIST(harness.actions.deletes == 1);
@@ -354,12 +359,13 @@ STD_TEST_SUITE(ChatUi) {
     harness.sync();
     harness.arrange();
 
-    // 0 new chat; 1..count chat rows; then the "Chat" caption, the settings
-    // and clear buttons, the "Models" caption, then the model buttons.
-    const size_t firstModel = 1 + harness.store.count() + 4;
+    // The list holds the "Today" caption, the rows, the "Models" caption and
+    // the model buttons; the accessor keeps the test independent of captions.
+    auto *beta = harness.ui->sidebar()->modelButton(1);
 
-    STD_INSIST(harness.ui->sidebar()->childCount() > firstModel);
-    harness.click(harness.ui->sidebar()->child(firstModel + 1));
+    STD_INSIST(harness.ui->sidebar()->modelButton(0) != nullptr);
+    STD_INSIST(beta != nullptr);
+    harness.click(beta);
 
     STD_INSIST(harness.actions.modelPicks == 1);
     STD_INSIST(StringView(harness.store.model()) == StringView(u8"beta"));

@@ -24,18 +24,51 @@
 #include <std/sys/types.h>
 
 namespace chatui {
+// ---- look -----------------------------------------------------------------
+//
+// The window follows the DeepSeek chat demo: a near-black page, a slightly
+// lighter sidebar, quiet 14px rows and one blue accent for the brand, the
+// active model and the send button. Values are typed here because the brick
+// theme is process-wide; installChatTheme() hands the same tokens to the brick
+// widgets so a Label or a TextArea in the settings pane matches by itself.
+namespace palette {
+inline constexpr cx::Color pageBackground = cx::rgb(21, 21, 23);
+inline constexpr cx::Color sidebar = cx::rgb(27, 27, 28);
+inline constexpr cx::Color surface = cx::rgb(44, 44, 46);
+inline constexpr cx::Color elevated = cx::rgb(53, 54, 56);
+inline constexpr cx::Color buttonFill = cx::rgb(67, 69, 74);
+inline constexpr cx::Color bubble = cx::rgb(44, 44, 46);
+inline constexpr cx::Color text = cx::rgb(249, 250, 251);
+inline constexpr cx::Color secondary = cx::rgb(207, 211, 214);
+inline constexpr cx::Color tertiary = cx::rgb(173, 178, 184);
+inline constexpr cx::Color caption = cx::rgb(129, 133, 140);
+inline constexpr cx::Color accent = cx::rgb(86, 134, 254);
+inline constexpr cx::Color accentHover = cx::rgb(57, 100, 254);
+inline constexpr cx::Color brandText = cx::rgb(103, 158, 254);
+inline constexpr cx::Color pillFill = cx::rgb(40, 49, 66);
+inline constexpr cx::Color pillBorder = cx::rgb(72, 104, 178);
+inline constexpr cx::Color divider = cx::rgba(255, 255, 255, 15);
+inline constexpr cx::Color ruleLine = cx::rgb(67, 69, 74);
+inline constexpr cx::Color error = cx::rgb(242, 90, 90);
+} // namespace palette
+
+// Installs the chat look as the process-wide brick theme.
+void installChatTheme();
+
 // ---- layout tokens -------------------------------------------------------
-inline constexpr cx::f32 sidebarWidth = 264.0f;
-inline constexpr cx::f32 headerHeight = 44.0f;
-inline constexpr cx::f32 rowGap = 6.0f;
-inline constexpr cx::f32 bubblePadding = 10.0f;
-inline constexpr cx::f32 bubbleGap = 4.0f;
-inline constexpr cx::f32 messageGap = 10.0f;
-inline constexpr cx::f32 columnPadding = 14.0f;
+inline constexpr cx::f32 sidebarWidth = 261.0f;
+inline constexpr cx::f32 headerHeight = 60.0f;
+inline constexpr cx::f32 rowGap = 2.0f;
+inline constexpr cx::f32 bubblePaddingX = 16.0f;
+inline constexpr cx::f32 bubblePaddingY = 10.0f;
+inline constexpr cx::f32 messageGap = 18.0f;
+inline constexpr cx::f32 columnPadding = 44.0f;
+inline constexpr cx::f32 columnMaxWidth = 840.0f;
 inline constexpr cx::f32 footerMaxHeight = 160.0f;
-inline constexpr cx::f32 sendButtonWidth = 96.0f;
-inline constexpr cx::f32 rowButtonHeight = 34.0f;
-inline constexpr cx::f32 deleteButtonWidth = 34.0f;
+inline constexpr cx::f32 composerMaxWidth = 776.0f;
+inline constexpr cx::f32 sendButtonSize = 34.0f;
+inline constexpr cx::f32 rowButtonHeight = 40.0f;
+inline constexpr cx::f32 deleteButtonWidth = 28.0f;
 
 // Commands the views can run. The controller implements this; a view never
 // includes the controller, which keeps the tree unit-testable.
@@ -73,6 +106,9 @@ class NewChatButton : public cx::Button {
 public:
   explicit NewChatButton(AppActions *app);
 
+  void paint(cx::DrawList &out) const override;
+  cx::Size measureContent(cx::Constraints constraints) const override;
+
 private:
   void click();
 
@@ -86,6 +122,7 @@ public:
   chat::Conversation *conversation() const noexcept;
 
   void paint(cx::DrawList &out) const override;
+  cx::Size measureContent(cx::Constraints constraints) const override;
 
 private:
   void click();
@@ -101,6 +138,9 @@ class DeleteChatButton : public cx::Button {
 public:
   DeleteChatButton(AppActions *app, chat::Conversation *conversation);
 
+  void paint(cx::DrawList &out) const override;
+  cx::Size measureContent(cx::Constraints constraints) const override;
+
 private:
   void click();
 
@@ -113,12 +153,76 @@ public:
   ModelButton(AppActions *app, stl::StringView model);
 
   void paint(cx::DrawList &out) const override;
+  cx::Size measureContent(cx::Constraints constraints) const override;
 
 private:
   void click();
 
   AppActions *app_ = nullptr;
   stl::Buffer model_{};
+};
+
+class SettingsButton : public cx::Button {
+public:
+  explicit SettingsButton(AppActions *app);
+
+  void paint(cx::DrawList &out) const override;
+  cx::Size measureContent(cx::Constraints constraints) const override;
+
+private:
+  void click();
+
+  AppActions *app_ = nullptr;
+};
+
+// A small caption above a section ("Today", "Models") and the footer note.
+// Label paints at the theme size; these are a step smaller, like the demo.
+class CaptionLabel : public cx::Label {
+public:
+  explicit CaptionLabel(cx::f32 size = 12.0f);
+
+  void setTone(cx::Color color);
+  void setInset(cx::f32 insetX);
+
+protected:
+  cx::Size measureContent(cx::Constraints constraints) const override;
+  void paint(cx::DrawList &out) const override;
+
+private:
+  cx::f32 size_;
+  cx::f32 insetX_ = 0.0f;
+  cx::Color tone_{};
+  bool customTone_ = false;
+};
+
+// The model chip inside the composer, styled like the demo's DeepThink pill.
+class ModelPill : public cx::Label {
+public:
+  ModelPill() noexcept;
+
+  cx::Size measureContent(cx::Constraints constraints) const override;
+  void paint(cx::DrawList &out) const override;
+};
+
+// A quiet action: the surface tone and a hairline border instead of the blue
+// primary fill, for Back and Clear chat next to the primary Save.
+class SecondaryButton : public cx::Button {
+public:
+  SecondaryButton() noexcept;
+
+  cx::Size measureContent(cx::Constraints constraints) const override;
+  void paint(cx::DrawList &out) const override;
+};
+
+// The round send button: an up arrow at rest, a square while a response is
+// streaming. Label() stays "Send"/"Stop", which is what the app and the a11y
+// name talk about.
+class SendButton : public cx::Button {
+public:
+  SendButton() noexcept;
+
+  cx::Size measureContent(cx::Constraints constraints) const override;
+  void paint(cx::DrawList &out) const override;
 };
 
 // One sidebar row: a title button that takes the free width and a delete
@@ -144,17 +248,17 @@ private:
   cx::f32 height_ = rowButtonHeight;
 };
 
-// The vertical sidebar: "New chat", the conversation list, a "Models"
-// section and the settings entry. It is a Scroll, so a long list scrolls with
-// the wheel; its children are rebuilt from the store on a structural change.
-class Sidebar : public cx::Scroll {
+// The vertical sidebar: the blue brand line, the "New chat" pill, the
+// scrollable conversation list with its "Models" section, and the settings
+// entry pinned to the bottom. The list rebuilds on a structural change.
+class Sidebar : public cx::View {
 public:
   Sidebar() noexcept;
   ~Sidebar() override;
 
   void build(cx::ViewRoot &root, AppActions *app);
 
-  // Rebuilds the children from the store and the current model list.
+  // Rebuilds the list from the store and the current model list.
   void sync();
 
   // Replaces the model list shown under "Models".
@@ -166,25 +270,37 @@ public:
   // holds a view and sync() builds the text on the spot.
   stl::StringView interned(stl::StringView text) const;
 
+  cx::Button *newChatButton() const noexcept;
+  ChatRow *chatRow(size_t index) const noexcept;
+  ModelButton *modelButton(size_t index) const noexcept;
+  cx::Button *settingsButton() const noexcept;
+
+  void paint(cx::DrawList &out) const override;
+
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
   void arrangeContent(cx::Rect content) override;
 
 private:
-  void clearChildren();
+  void clearList();
   void appendRow(cx::View *row);
 
   AppActions *app_ = nullptr;
   cx::ViewRoot *root_ = nullptr;
+  cx::Scroll *list_ = nullptr;
+  cx::Button *newChat_ = nullptr;
+  cx::Button *settings_ = nullptr;
   stl::ObjPool::Ref modelsPool_;
   stl::Vector<stl::StringView> models_{};
+  stl::Vector<ChatRow *> rows_{};
+  stl::Vector<ModelButton *> modelButtons_{};
   size_t modelsShown_ = 0;
   stl::Buffer status_{};
   u64 syncedRevision_ = 0;
 };
 
-// One message bubble. Assistant answers paint their reasoning paragraph muted
-// above the answer; user messages are tinted and inset from the left.
+// One message: the user's words in a right-aligned rounded bubble, the
+// assistant's answer as plain page text with a muted "Thought" block above it.
 class MessageView : public cx::View {
 public:
   MessageView() noexcept;
@@ -203,16 +319,18 @@ protected:
   void paint(cx::DrawList &out) const override;
 
 private:
-  cx::Rect bubbleRect(cx::Rect content) const;
-  cx::f32 innerWidth(cx::Rect content) const;
+  cx::f32 bubbleWidthFor(cx::f32 width) const;
 
   chat::Message *message_ = nullptr;
   cx::Paragraph *text_ = nullptr;
   cx::Paragraph *reasoning_ = nullptr;
-  cx::Label *who_ = nullptr;
+  CaptionLabel *thought_ = nullptr;
   bool user_ = false;
   bool hasReasoning_ = false;
+  bool system_ = false;
   cx::Rect bubble_{};
+  cx::Rect thoughtRect_{};
+  cx::Rect reasoningRect_{};
 };
 
 // The transcript: a Scroll that stacks message views and keeps itself pinned
@@ -258,6 +376,7 @@ public:
 
   cx::TextArea *systemPromptField() const noexcept;
   cx::String *titleField() const noexcept;
+  cx::Button *clearButton() const noexcept;
 
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
@@ -266,6 +385,7 @@ protected:
 private:
   void apply();
   void close();
+  void clear();
 
   AppActions *app_ = nullptr;
   cx::Label *heading_ = nullptr;
@@ -275,10 +395,11 @@ private:
   cx::TextArea *prompt_ = nullptr;
   cx::Button *apply_ = nullptr;
   cx::Button *back_ = nullptr;
+  cx::Button *clear_ = nullptr;
 };
 
-// The main pane: header with the chat title, the model and the two toggles;
-// the transcript (or the settings pane); the input footer.
+// The main pane: a quiet header with the chat title, the transcript (or the
+// settings pane), and the rounded composer with its model chip and send button.
 class MainPane : public cx::View {
 public:
   MainPane() noexcept;
@@ -303,6 +424,7 @@ public:
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
   void arrangeContent(cx::Rect content) override;
+  void paint(cx::DrawList &out) const override;
 
 private:
   void submit();
@@ -323,8 +445,6 @@ private:
   cx::f32 titleWidth_ = 0.0f;
   cx::f32 modelWidth_ = 0.0f;
   cx::f32 statusWidth_ = 0.0f;
-  cx::Button *settingsButton_ = nullptr;
-  cx::Button *clearButton_ = nullptr;
 
   MessageList *messages_ = nullptr;
   SettingsPane *settings_ = nullptr;
@@ -334,6 +454,8 @@ private:
   cx::Button *send_ = nullptr;
   bool streaming_ = false;
   cx::f32 footerHeight_ = 48.0f;
+  cx::Rect composer_{};
+  cx::Rect composerRow_{};
 };
 
 // The window root: sidebar on the left, main pane on the right.

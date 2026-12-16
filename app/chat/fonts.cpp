@@ -86,32 +86,48 @@ FontPaths resolve() noexcept {
 
 #ifdef _WIN32
   appendEnv(paths.primary, "CX_DWRITE_FONT");
+  appendEnv(paths.symbol, "CX_SYMBOL_FONT");
   appendEnv(paths.emoji, "CX_DWRITE_EMOJI_FONT");
 
   if (paths.primary.empty()) {
     appendSystemFont(paths.primary, "segoeui.ttf");
+  }
+  if (paths.symbol.empty()) {
+    appendSystemFont(paths.symbol, "seguisym.ttf");
   }
   if (paths.emoji.empty()) {
     appendSystemFont(paths.emoji, "seguiemj.ttf");
   }
 #else
   appendEnv(paths.primary, "CX_FONT_PATH");
+  appendEnv(paths.symbol, "CX_SYMBOL_FONT_PATH");
   appendEnv(paths.emoji, "CX_EMOJI_FONT_PATH");
 
   if (paths.primary.empty()) {
     appendFcMatch(paths.primary, "sans");
+  }
+  if (paths.symbol.empty()) {
+    appendFcMatch(paths.symbol, "sans:charset=2191 2699 25a0");
   }
   if (paths.emoji.empty()) {
     appendFcMatch(paths.emoji, "emoji");
   }
 #endif
 
-  // The emoji match can land on the UI face when the system has no emoji font;
-  // two copies of one face would only double the shaping work.
-  if (paths.hasEmoji() &&
-      paths.emoji.used() == paths.primary.used() &&
-      memcmp(paths.emoji.data(), paths.primary.data(), paths.emoji.used()) == 0) {
+  // A lookup can land on an already chosen face when the system lacks the
+  // specialized font; copies of one face would only double the shaping work.
+  const auto sameFace = [](stl::Buffer const &a, stl::Buffer const &b) {
+    return a.used() == b.used() &&
+           memcmp(a.data(), b.data(), a.used()) == 0;
+  };
+
+  if (paths.hasEmoji() && sameFace(paths.emoji, paths.primary)) {
     paths.emoji.reset();
+  }
+  if (paths.hasSymbol() &&
+      (sameFace(paths.symbol, paths.primary) ||
+       (paths.hasEmoji() && sameFace(paths.symbol, paths.emoji)))) {
+    paths.symbol.reset();
   }
 
   return paths;

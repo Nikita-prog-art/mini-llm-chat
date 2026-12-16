@@ -135,7 +135,7 @@ void dumpDrawList(cx::Host &host, cx::DrawList const &list) {
         if (getenv("CHAT_DEBUG_GLYPHS") != nullptr) {
           cx::Glyph glyphScratch[256];
           const cx::ShapedText shaped = cx::bricksTextBackend().shape(
-              command.text, cx::defaultTextStyle(), glyphScratch, 256);
+              command.text, command.style, glyphScratch, 256);
 
           fprintf(stderr, "    shaped clusters=%zu count=%zu width=%.1f color=%zu\n",
                   shaped.clusters, shaped.count, shaped.width,
@@ -557,7 +557,7 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
 
   // The theme and the text backend must be installed before any tree is built:
   // bricks read the theme tokens while constructing.
-  cx::setTheme(cx::ThemeKind::Dark);
+  chatui::installChatTheme();
 
   // No font file ships with the app: the typography comes from the system. A
   // single face cannot cover both the UI (Latin, Cyrillic) and color emoji, so
@@ -567,15 +567,21 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
 
   // Which backend serves a face is the toolkit's decision (DirectWrite on
   // Windows, fontconfig/SDL_ttf elsewhere), so the app names a face and gets a
-  // backend: Segoe UI + Segoe UI Emoji on Windows, fontconfig's "sans" + "emoji"
-  // on Linux.
+  // backend: Segoe UI + Segoe UI Symbol + Segoe UI Emoji on Windows, fontconfig's
+  // "sans" + a symbol face + "emoji" on Linux.
   cx::TextBackend *uiFace = cx::createTextBackend(pool, fonts.primaryPath());
+  cx::TextBackend *symbolFace =
+      fonts.hasSymbol() ? cx::createTextBackend(pool, fonts.symbolPath())
+                        : nullptr;
   cx::TextBackend *emojiFace = cx::createTextBackend(pool, fonts.emojiPath());
 
   cx::FontChain fontChain;
 
   if (uiFace->valid()) {
     fontChain.add(uiFace);
+  }
+  if (symbolFace != nullptr && symbolFace->valid()) {
+    fontChain.add(symbolFace);
   }
   if (emojiFace->valid()) {
     fontChain.add(emojiFace);
@@ -586,9 +592,11 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
                                       : uiFace->lastErrorStep();
 
   if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
-    fprintf(stderr, "fonts: ui=%.*s emoji=%.*s\n",
+    fprintf(stderr, "fonts: ui=%.*s symbol=%.*s emoji=%.*s\n",
             static_cast<int>(fonts.primaryPath().length()),
             reinterpret_cast<const char *>(fonts.primaryPath().data()),
+            static_cast<int>(fonts.symbolPath().length()),
+            reinterpret_cast<const char *>(fonts.symbolPath().data()),
             static_cast<int>(fonts.emojiPath().length()),
             reinterpret_cast<const char *>(fonts.emojiPath().data()));
   }

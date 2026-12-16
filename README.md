@@ -5,7 +5,11 @@ A desktop chat client for an OpenAI-compatible LLM, written in C++26 on top of
 [stdwin](https://github.com/Nikita-prog-art/stdwin) (the standard library).
 It talks to a local [safeproxy](~/projects/safeproxy) at
 `http://127.0.0.1:8787/v1` and builds natively on Linux and cross-compiles to a
-Windows `.exe` from the same sources.
+Windows `.exe` from the same sources. The window follows the
+[DeepSeek chat demo](https://github.com/deepseek-ai/chat-demo): a near-black
+sidebar with the conversation list and models, a quiet header, right-aligned
+user bubbles, a muted "Thought" block, and a rounded composer with a model chip
+and a round send button.
 
 ![The chat window: sidebar with conversations, models and settings next to the transcript](docs/screenshot-chat.png)
 

@@ -102,7 +102,11 @@ void scaleDisplayList(cx::DrawList const &source, cx::f32 scale,
                 command.color);
       break;
     case cx::DrawCommandKind::Text:
-      out.text(scaledPoint(command.point), command.text, command.color);
+      // The raster runs through ScaledTextBackend, which scales the em size
+      // itself; scaling the style here too would rasterize the run 1/scale too
+      // large and clip text that was fitted at the logical size.
+      out.text(scaledPoint(command.point), command.text, command.color,
+               command.style);
       break;
     case cx::DrawCommandKind::Clip:
       out.clip(scaledRect(command.rect));

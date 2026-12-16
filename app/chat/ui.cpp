@@ -9,11 +9,33 @@
 namespace chatui {
 using cx::f32;
 
+void installChatTheme() {
+  cx::Theme theme = cx::darkTheme();
+
+  theme.pageBackground = palette::pageBackground;
+  theme.surface = palette::surface;
+  theme.text = palette::text;
+  theme.muted = palette::tertiary;
+  theme.accent = palette::accent;
+  theme.focusRing = palette::brandText;
+  theme.selection = cx::rgba(86, 134, 254, 70);
+  theme.radius = 12.0f;
+  theme.padding = 16.0f;
+  theme.gap = 8.0f;
+  theme.insetX = 16.0f;
+  theme.insetY = 12.0f;
+  cx::setBricksTheme(theme);
+}
+
 namespace {
 cx::f32 lineHeight() {
   return cx::bricksTextBackend()
       .metrics(cx::bricksTheme().textStyle)
       .lineHeight;
+}
+
+cx::TextMetrics metricsOf(f32 size) {
+  return cx::bricksTextBackend().metrics(cx::TextStyle{size});
 }
 
 f32 measureHeight(cx::View *view, f32 width) {
@@ -22,30 +44,81 @@ f32 measureHeight(cx::View *view, f32 width) {
 
 void setMutedLabel(cx::Label *label) { label->setMuted(true); }
 
-// Width a user bubble may take: the assistant answer uses the whole
-// column, the user's own words are inset so the conversation reads as a
-// dialogue even before the theme has two bubble tones.
-constexpr f32 userBubbleShare = 0.88f;
-} // namespace
-
-// ---- buttons -------------------------------------------------------------
-
-NewChatButton::NewChatButton(AppActions *app) : app_(app) {
-  setLabel(cx::StringView(u8"+  New chat"));
-  setAlign(cx::TextAlign::Start);
-  setClick(cx::actionOf(this, &NewChatButton::click));
-}
-
-void NewChatButton::click() {
-  if (app_ != nullptr) {
-    app_->newChat();
+// A single clipped line of text inside a box, vertically centred. The custom
+// rows below draw their own surface and call this for the label.
+void paintLine(cx::DrawList &out, cx::Rect box, stl::StringView text,
+               f32 size, cx::Color color, f32 insetX,
+               cx::TextAlign align = cx::TextAlign::Start) {
+  if (text.empty()) {
+    return;
   }
+
+  cx::TextBackend &backend = cx::bricksTextBackend();
+  const cx::TextStyle style{size};
+  const cx::TextMetrics metrics = backend.metrics(style);
+  const f32 width = backend.measure(text, style);
+  const cx::Rect inner{box.x + insetX, box.y, box.w - 2.0f * insetX, box.h};
+
+  if (inner.w <= 0.0f) {
+    return;
+  }
+
+  const f32 x =
+      inner.x + cx::textAlignOffset(align, cx::textDirection(text), inner.w,
+                                    width);
+  const f32 lineTop = box.y + (box.h > metrics.lineHeight
+                                   ? (box.h - metrics.lineHeight) * 0.5f
+                                   : 0.0f);
+
+  out.clip(box);
+  out.text(cx::Point{x, lineTop + metrics.ascent}, text, color,
+           cx::TextStyle{size});
+  out.unclip();
 }
 
-namespace {
+// Width of `text` at `size`, capped to `maxWidth` with an ellipsis on a
+// cluster boundary. Labels do not shape a second time on paint, so a value
+// that is too long is cut before it is handed to a label.
+stl::Buffer fitText(stl::StringView text, f32 size, f32 maxWidth) {
+  if (maxWidth <= 8.0f || text.empty()) {
+    return stl::Buffer();
+  }
+
+  cx::TextBackend &backend = cx::bricksTextBackend();
+  const cx::TextStyle style{size};
+
+  if (backend.shape(text, style).width <= maxWidth) {
+    return stl::Buffer(text);
+  }
+
+  for (u32 bytes = static_cast<u32>(text.length()); bytes > 1; --bytes) {
+    u32 end = 0;
+
+    for (u32 next = cx::nextClusterBoundary(text, 0);
+         next != 0 && next <= bytes - 1;
+         next = cx::nextClusterBoundary(text, next)) {
+      end = next;
+    }
+
+    stl::Buffer candidate;
+
+    candidate.append(text.data(), end);
+    candidate.append(u8"\xE2\x80\xA6", 3);
+
+    if (backend.shape(stl::StringView(candidate), style).width <= maxWidth) {
+      return candidate;
+    }
+  }
+
+  stl::Buffer out;
+
+  out.append(u8"\xE2\x80\xA6", 3);
+
+  return out;
+}
+
 // Sidebar-width label: a long title is cut on an editing-cluster boundary and
-// gets an ellipsis, so a Button never paints past its row into the delete
-// button next to it.
+// gets an ellipsis, so a row never paints into the delete button next to it.
 stl::Buffer shortenLabel(stl::StringView text, u32 maxBytes) {
   if (text.length() <= maxBytes) {
     return stl::Buffer(text);
@@ -67,19 +140,130 @@ stl::Buffer shortenLabel(stl::StringView text, u32 maxBytes) {
   return out;
 }
 
-// Labels do not clip their text, so a value wider than its arranged box paints
-// over the next label (the header status ended up under the model name). The
-// header fits its text to the box; clipping is the last line of defence for a
-// frame arranged between two sizes.
-class HeaderLabel : public cx::Label {
+cx::Color statusTone(bool error) {
+  return error ? palette::error : palette::tertiary;
+}
+} // namespace
+
+// ---- sidebar list --------------------------------------------------------
+
+namespace {
+class SidebarList : public cx::Scroll {
 public:
+  SidebarList() noexcept {
+    setClipsChildren(true);
+    setPadding(0.0f);
+  }
+
   void paint(cx::DrawList &out) const override {
-    out.clip(bounds());
-    cx::Label::paint(out);
-    out.unclip();
+    const cx::Rect view = bounds();
+
+    out.rect(view, palette::sidebar);
+
+    if (Disabled()) {
+      return;
+    }
+
+    const cx::Size content = contentSize();
+
+    if (!(content.h > view.h) || !(view.h > 0.0f)) {
+      return;
+    }
+
+    f32 length = view.h * (view.h / content.h);
+
+    if (length < 24.0f) {
+      length = 24.0f;
+    }
+    if (length > view.h) {
+      length = view.h;
+    }
+
+    const f32 maxOffset = content.h - view.h;
+    f32 t = maxOffset > 0.0f ? scrollOffset().y / maxOffset : 0.0f;
+
+    if (!(t > 0.0f)) {
+      t = 0.0f;
+    } else if (t > 1.0f) {
+      t = 1.0f;
+    }
+
+    out.round(cx::Rect{view.right() - 4.0f, view.y + (view.h - length) * t,
+                       4.0f, length},
+              2.0f, cx::rgba(255, 255, 255, 40));
+  }
+
+protected:
+  cx::Size measureContent(cx::Constraints constraints) const override {
+    const f32 width = constraints.unboundedWidth()
+                          ? sidebarWidth - 24.0f
+                          : constraints.maxWidth;
+    f32 height = 0.0f;
+
+    for (size_t i = 0; i < childCount(); ++i) {
+      height += measureHeight(child(i), width) + rowGap;
+    }
+
+    if (childCount() > 0) {
+      height -= rowGap;
+    }
+
+    return cx::clampSize(cx::Size{width, height}, constraints);
+  }
+
+  void arrangeContent(cx::Rect content) override {
+    f32 y = content.y;
+
+    for (size_t i = 0; i < childCount(); ++i) {
+      cx::View *row = child(i);
+      const f32 h = measureHeight(row, content.w);
+
+      row->arrange(cx::Rect{content.x, y, content.w, h});
+      y += h + rowGap;
+    }
+
+    setContentSize(cx::Size{content.w, y - content.y});
   }
 };
 } // namespace
+
+// ---- buttons -------------------------------------------------------------
+
+NewChatButton::NewChatButton(AppActions *app) : app_(app) {
+  setLabel(cx::StringView(u8"+  New chat"));
+  setAlign(cx::TextAlign::Center);
+  setClick(cx::actionOf(this, &NewChatButton::click));
+}
+
+void NewChatButton::click() {
+  if (app_ != nullptr) {
+    app_->newChat();
+  }
+}
+
+cx::Size NewChatButton::measureContent(cx::Constraints constraints) const {
+  const f32 width =
+      constraints.unboundedWidth() ? 200.0f : constraints.maxWidth;
+
+  return cx::clampSize(cx::Size{width, rowButtonHeight}, constraints);
+}
+
+void NewChatButton::paint(cx::DrawList &out) const {
+  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Rect box = bounds();
+
+  if (focused() && !Disabled()) {
+    out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f, box.h + 4.0f},
+              box.h * 0.5f + 2.0f, theme.focusRing);
+  }
+
+  out.round(box, box.h * 0.5f,
+            Disabled() ? cx::blend(palette::buttonFill,
+                                   palette::pageBackground, 0.5f)
+                       : palette::buttonFill);
+  paintLine(out, box, Label(), 15.0f, palette::text, 8.0f,
+            cx::TextAlign::Center);
+}
 
 ChatButton::ChatButton(AppActions *app, chat::Conversation *conversation)
     : app_(app), conversation_(conversation) {
@@ -100,18 +284,29 @@ chat::Conversation *ChatButton::conversation() const noexcept {
   return conversation_;
 }
 
+cx::Size ChatButton::measureContent(cx::Constraints constraints) const {
+  const f32 width =
+      constraints.unboundedWidth() ? sidebarWidth : constraints.maxWidth;
+
+  return cx::clampSize(cx::Size{width, rowButtonHeight}, constraints);
+}
+
 void ChatButton::paint(cx::DrawList &out) const {
-  cx::Button::paint(out);
-
-  if (app_ == nullptr || !app_->isActiveChat(conversation_)) {
-    return;
-  }
-
   const cx::Theme &theme = cx::bricksTheme();
   const cx::Rect box = bounds();
+  const bool active =
+      app_ != nullptr && app_->isActiveChat(conversation_);
 
-  out.round(cx::Rect{box.x + 3.0f, box.y + 5.0f, 3.0f, box.h - 10.0f},
-            theme.radius, theme.focusRing);
+  if (active) {
+    out.round(box, theme.radius, palette::elevated);
+  }
+
+  if (focused() && !Disabled()) {
+    out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f, box.h + 4.0f},
+              theme.radius + 2.0f, theme.focusRing);
+  }
+
+  paintLine(out, box, Label(), 14.0f, palette::text, 10.0f);
 }
 
 void ChatButton::click() {
@@ -123,8 +318,35 @@ void ChatButton::click() {
 DeleteChatButton::DeleteChatButton(AppActions *app,
                                    chat::Conversation *conversation)
     : app_(app), conversation_(conversation) {
-  setLabel(cx::StringView(u8"\xC3\x97"));
+  // The visible mark is painted as three dots (every system has those without
+  // asking the symbol face for U+22EF); the label is the accessible name.
+  setLabel(cx::StringView(u8"Delete chat"));
   setClick(cx::actionOf(this, &DeleteChatButton::click));
+}
+
+cx::Size DeleteChatButton::measureContent(cx::Constraints constraints) const {
+  const f32 width =
+      constraints.unboundedWidth() ? deleteButtonWidth : constraints.maxWidth;
+
+  return cx::clampSize(cx::Size{width, rowButtonHeight}, constraints);
+}
+
+void DeleteChatButton::paint(cx::DrawList &out) const {
+  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Rect box = bounds();
+
+  if (focused() && !Disabled()) {
+    out.round(box, theme.radius, theme.focusRing);
+  }
+
+  const f32 cy = box.y + box.h * 0.5f;
+  const f32 cx = box.x + box.w * 0.5f;
+
+  for (int i = -1; i <= 1; ++i) {
+    out.round(cx::Rect{cx + static_cast<f32>(i) * 5.0f - 1.5f, cy - 1.5f,
+                       3.0f, 3.0f},
+              1.5f, palette::caption);
+  }
 }
 
 void DeleteChatButton::click() {
@@ -135,7 +357,7 @@ void DeleteChatButton::click() {
 
 ModelButton::ModelButton(AppActions *app, stl::StringView model)
     : app_(app), model_(model) {
-  setLabel(cx::StringView(model_));
+  setLabel(stl::StringView(model_));
   setAlign(cx::TextAlign::Start);
   setClick(cx::actionOf(this, &ModelButton::click));
 }
@@ -146,18 +368,184 @@ void ModelButton::click() {
   }
 }
 
-void ModelButton::paint(cx::DrawList &out) const {
-  cx::Button::paint(out);
+cx::Size ModelButton::measureContent(cx::Constraints constraints) const {
+  const f32 width =
+      constraints.unboundedWidth() ? 200.0f : constraints.maxWidth;
 
-  if (app_ == nullptr || !app_->isActiveModel(stl::StringView(model_))) {
-    return;
+  return cx::clampSize(cx::Size{width, 32.0f}, constraints);
+}
+
+void ModelButton::paint(cx::DrawList &out) const {
+  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Rect box = bounds();
+  const bool active =
+      app_ != nullptr && app_->isActiveModel(stl::StringView(model_));
+
+  if (active) {
+    out.round(box, 10.0f, palette::pillFill);
   }
 
+  if (focused() && !Disabled()) {
+    out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f, box.h + 4.0f},
+              12.0f, theme.focusRing);
+  }
+
+  paintLine(out, box, Label(), 14.0f,
+            active ? palette::brandText : palette::secondary, 10.0f);
+}
+
+SettingsButton::SettingsButton(AppActions *app) : app_(app) {
+  setLabel(cx::StringView(u8"\xE2\x9A\x99  Settings"));
+  setAlign(cx::TextAlign::Start);
+  setClick(cx::actionOf(this, &SettingsButton::click));
+}
+
+void SettingsButton::click() {
+  if (app_ != nullptr) {
+    app_->toggleSettings();
+  }
+}
+
+cx::Size SettingsButton::measureContent(cx::Constraints constraints) const {
+  const f32 width =
+      constraints.unboundedWidth() ? 200.0f : constraints.maxWidth;
+
+  return cx::clampSize(cx::Size{width, 44.0f}, constraints);
+}
+
+void SettingsButton::paint(cx::DrawList &out) const {
   const cx::Theme &theme = cx::bricksTheme();
   const cx::Rect box = bounds();
 
-  out.round(cx::Rect{box.x + 3.0f, box.y + 5.0f, 3.0f, box.h - 10.0f},
-            theme.radius, theme.focusRing);
+  if (focused() && !Disabled()) {
+    out.round(box, theme.radius, theme.focusRing);
+  }
+
+  paintLine(out, box, Label(), 14.0f, palette::secondary, 8.0f);
+}
+
+// ---- small labels --------------------------------------------------------
+
+CaptionLabel::CaptionLabel(cx::f32 size) : size_(size) {}
+
+void CaptionLabel::setTone(cx::Color color) {
+  tone_ = color;
+  customTone_ = true;
+  invalidate();
+}
+
+void CaptionLabel::setInset(cx::f32 insetX) {
+  insetX_ = insetX;
+  invalidate();
+}
+
+cx::Size CaptionLabel::measureContent(cx::Constraints constraints) const {
+  const cx::TextStyle style{size_};
+  const f32 natural = cx::bricksTextBackend().measure(Text(), style);
+  const f32 width =
+      constraints.unboundedWidth() ? natural : constraints.maxWidth;
+
+  return cx::clampSize(
+      cx::Size{width, cx::bricksTextBackend().metrics(style).lineHeight},
+      constraints);
+}
+
+void CaptionLabel::paint(cx::DrawList &out) const {
+  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Color color =
+      customTone_ ? tone_ : (Muted() ? theme.muted : theme.text);
+
+  paintLine(out, bounds(), Text(), size_, color, insetX_, Align());
+}
+
+ModelPill::ModelPill() noexcept = default;
+
+cx::Size ModelPill::measureContent(cx::Constraints constraints) const {
+  const cx::TextStyle style{13.0f};
+  const f32 textWidth = cx::bricksTextBackend().measure(Text(), style);
+  // A few pixels of slack: at a fractional display scale the raster em is
+  // rounded separately from the layout em, and the run can come out a hair
+  // wider than the logical measure it was fitted to.
+  const f32 wanted = textWidth + 30.0f;
+  const f32 width = constraints.unboundedWidth()
+                        ? wanted
+                        : (wanted < constraints.maxWidth ? wanted
+                                                         : constraints.maxWidth);
+
+  return cx::clampSize(cx::Size{width, 34.0f}, constraints);
+}
+
+void ModelPill::paint(cx::DrawList &out) const {
+  const cx::Rect box = bounds();
+
+  out.round(box, box.h * 0.5f, palette::pillBorder);
+  out.round(box.inset(1.0f), box.h * 0.5f - 1.0f, palette::pillFill);
+  paintLine(out, box, Text(), 13.0f, palette::brandText, 12.0f);
+}
+
+SecondaryButton::SecondaryButton() noexcept = default;
+
+cx::Size SecondaryButton::measureContent(cx::Constraints constraints) const {
+  const f32 width =
+      constraints.unboundedWidth() ? 160.0f : constraints.maxWidth;
+  const f32 height = lineHeight() + 2.0f * cx::bricksTheme().insetY;
+
+  return cx::clampSize(cx::Size{width, height}, constraints);
+}
+
+void SecondaryButton::paint(cx::DrawList &out) const {
+  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Rect box = bounds();
+
+  if (focused() && !Disabled()) {
+    out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f, box.h + 4.0f},
+              theme.radius + 2.0f, theme.focusRing);
+  }
+
+  out.round(box, theme.radius, palette::divider);
+  out.round(box.inset(1.0f), theme.radius - 1.0f,
+            Disabled() ? cx::blend(palette::surface, palette::pageBackground,
+                                   0.5f)
+                       : palette::surface);
+  paintLine(out, box, Label(), 15.0f,
+            Disabled() ? palette::caption : palette::text, 8.0f,
+            cx::TextAlign::Center);
+}
+
+SendButton::SendButton() noexcept = default;
+
+cx::Size SendButton::measureContent(cx::Constraints constraints) const {
+  return cx::clampSize(cx::Size{sendButtonSize, sendButtonSize}, constraints);
+}
+
+void SendButton::paint(cx::DrawList &out) const {
+  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Rect box = bounds();
+  const bool stop = Label() == cx::StringView(u8"Stop");
+
+  if (focused() && !Disabled()) {
+    out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f, box.h + 4.0f},
+              box.h * 0.5f + 2.0f, theme.focusRing);
+  }
+
+  const cx::Color fill =
+      Disabled() ? cx::blend(palette::accent, palette::pageBackground, 0.5f)
+                 : palette::accent;
+
+  out.round(box, box.h * 0.5f, fill);
+
+  if (stop) {
+    const f32 side = 10.0f;
+
+    out.round(cx::Rect{box.x + (box.w - side) * 0.5f,
+                       box.y + (box.h - side) * 0.5f, side, side},
+              2.0f, palette::text);
+
+    return;
+  }
+
+  paintLine(out, box, cx::StringView(u8"\xE2\x86\x91"), 17.0f, palette::text,
+            0.0f, cx::TextAlign::Center);
 }
 
 // ---- ChatRow -------------------------------------------------------------
@@ -191,7 +579,7 @@ void ChatRow::arrangeContent(cx::Rect content) {
     return;
   }
 
-  const f32 gap = 4.0f;
+  const f32 gap = 2.0f;
   const f32 deleteWidth = content.w > deleteButtonWidth + gap
                               ? deleteButtonWidth
                               : content.w * 0.3f;
@@ -206,8 +594,7 @@ void ChatRow::arrangeContent(cx::Rect content) {
 // ---- Sidebar -------------------------------------------------------------
 
 Sidebar::Sidebar() noexcept : modelsPool_(stl::ObjPool::fromMemory()) {
-  setClipsChildren(true);
-  setPadding(columnPadding);
+  setPadding(0.0f);
 }
 
 Sidebar::~Sidebar() = default;
@@ -215,20 +602,43 @@ Sidebar::~Sidebar() = default;
 void Sidebar::build(cx::ViewRoot &root, AppActions *app) {
   app_ = app;
   root_ = &root;
+
+  auto *brand = root.make<CaptionLabel>(20.0f);
+
+  brand->setText(cx::StringView(u8"mini-llm-chat"));
+  brand->setTone(palette::brandText);
+
+  newChat_ = root.make<NewChatButton>(app);
+
+  list_ = root.make<SidebarList>();
+
+  settings_ = root.make<SettingsButton>(app);
+
+  addChild(brand);
+  addChild(newChat_);
+  addChild(list_);
+  addChild(settings_);
 }
 
-void Sidebar::clearChildren() {
-  while (childCount() > 0) {
-    removeChild(child(0));
-  }
-}
-
-void Sidebar::appendRow(cx::View *row) {
-  if (row == nullptr) {
+void Sidebar::clearList() {
+  if (list_ == nullptr) {
     return;
   }
 
-  addChild(row);
+  while (list_->childCount() > 0) {
+    list_->removeChild(list_->child(0));
+  }
+
+  rows_.clear();
+  modelButtons_.clear();
+}
+
+void Sidebar::appendRow(cx::View *row) {
+  if (row == nullptr || list_ == nullptr) {
+    return;
+  }
+
+  list_->addChild(row);
 }
 
 void Sidebar::setModels(stl::StringView const *models, size_t count) {
@@ -244,21 +654,29 @@ void Sidebar::setModels(stl::StringView const *models, size_t count) {
 }
 
 void Sidebar::setStatus(stl::StringView text) {
-  if (stl::StringView(status_) == text) {
-    return;
-  }
-
+  // The status line lives under the composer; the sidebar keeps the text only
+  // so a caller that still hands it here does not have to branch.
   status_ = stl::Buffer(text);
-  syncedRevision_ = 0;
-  invalidate();
 }
 
 stl::StringView Sidebar::interned(stl::StringView text) const {
   return root_ != nullptr ? root_->intern(text) : stl::StringView();
 }
 
+cx::Button *Sidebar::newChatButton() const noexcept { return newChat_; }
+
+ChatRow *Sidebar::chatRow(size_t index) const noexcept {
+  return index < rows_.length() ? rows_[index] : nullptr;
+}
+
+ModelButton *Sidebar::modelButton(size_t index) const noexcept {
+  return index < modelButtons_.length() ? modelButtons_[index] : nullptr;
+}
+
+cx::Button *Sidebar::settingsButton() const noexcept { return settings_; }
+
 void Sidebar::sync() {
-  if (app_ == nullptr || root_ == nullptr) {
+  if (app_ == nullptr || root_ == nullptr || list_ == nullptr) {
     return;
   }
 
@@ -269,11 +687,14 @@ void Sidebar::sync() {
   }
   syncedRevision_ = revision;
 
-  clearChildren();
+  clearList();
 
-  auto *newChat = root_->make<NewChatButton>(app_);
+  auto *historyCaption = root_->make<CaptionLabel>(12.0f);
 
-  addChild(newChat);
+  historyCaption->setText(cx::StringView(u8"Today"));
+  historyCaption->setInset(12.0f);
+  setMutedLabel(historyCaption);
+  appendRow(historyCaption);
 
   for (u32 i = 0; i < app_->store().count(); ++i) {
     chat::Conversation *conversation = app_->store().at(i);
@@ -281,85 +702,72 @@ void Sidebar::sync() {
     auto *row = root_->make<ChatRow>();
 
     row->build(*root_, app_, conversation);
-    addChild(row);
+    appendRow(row);
+    rows_.pushBack(row);
   }
 
-  auto *settingsCaption = root_->make<cx::Label>();
-
-  settingsCaption->setText(cx::StringView(u8"Chat"));
-  setMutedLabel(settingsCaption);
-  addChild(settingsCaption);
-
-  auto *settingsButton = root_->make<cx::Button>();
-
-  settingsButton->setLabel(cx::StringView(u8"System prompt"));
-  settingsButton->setAlign(cx::TextAlign::Start);
-  settingsButton->setClick(cx::actionOf(app_, &AppActions::toggleSettings));
-  addChild(settingsButton);
-
-  auto *clearButton = root_->make<cx::Button>();
-
-  clearButton->setLabel(cx::StringView(u8"Clear this chat"));
-  clearButton->setAlign(cx::TextAlign::Start);
-  clearButton->setClick(cx::actionOf(app_, &AppActions::clearChat));
-  addChild(clearButton);
-
-  // The model list is long; it comes last so the chat controls stay above the
-  // fold.
-  auto *modelsCaption = root_->make<cx::Label>();
+  auto *modelsCaption = root_->make<CaptionLabel>(12.0f);
 
   modelsCaption->setText(cx::StringView(u8"Models"));
+  modelsCaption->setInset(12.0f);
   setMutedLabel(modelsCaption);
-  addChild(modelsCaption);
+  appendRow(modelsCaption);
 
   for (size_t i = 0; i < models_.length(); ++i) {
     auto *button = root_->make<ModelButton>(app_, models_[i]);
 
-    addChild(button);
-  }
-
-  if (!status_.empty()) {
-    auto *statusLabel = root_->make<cx::Label>();
-
-    statusLabel->setText(interned(stl::StringView(status_)));
-    setMutedLabel(statusLabel);
-    addChild(statusLabel);
+    appendRow(button);
+    modelButtons_.pushBack(button);
   }
 
   invalidate();
 }
 
+void Sidebar::paint(cx::DrawList &out) const {
+  const cx::Rect box = bounds();
+
+  out.rect(box, palette::sidebar);
+  out.rect(cx::Rect{box.right() - 1.0f, box.y, 1.0f, box.h}, palette::divider);
+}
+
 cx::Size Sidebar::measureContent(cx::Constraints constraints) const {
   const f32 width =
       constraints.unboundedWidth() ? sidebarWidth : constraints.maxWidth;
-  const f32 inner = width - 2.0f * padding();
-  f32 height = 0.0f;
+  const f32 height =
+      constraints.unboundedHeight() ? 700.0f : constraints.maxHeight;
 
-  for (size_t i = 0; i < childCount(); ++i) {
-    height += measureHeight(child(i), inner);
-
-    if (i + 1 < childCount()) {
-      height += rowGap;
-    }
-  }
-
-  return cx::clampSize(cx::Size{width, height + 2.0f * padding()}, constraints);
+  return cx::clampSize(cx::Size{width, height}, constraints);
 }
 
 void Sidebar::arrangeContent(cx::Rect content) {
-  f32 y = content.y;
-  const f32 width = content.w;
-
-  for (size_t i = 0; i < childCount(); ++i) {
-    cx::View *row = child(i);
-    const f32 rowHeight =
-        row->measure(cx::Constraints{width, cx::unboundedSize}).h;
-
-    row->arrange(cx::Rect{content.x, y, width, rowHeight});
-    y += rowHeight + rowGap;
+  if (newChat_ == nullptr || list_ == nullptr || settings_ == nullptr) {
+    return;
   }
 
-  setContentSize(cx::Size{content.w, y - content.y});
+  const f32 padX = 12.0f;
+  const f32 innerX = content.x + padX;
+  const f32 innerW = content.w - 2.0f * padX;
+  const f32 brandH = 44.0f;
+  const f32 brandY = content.y + 6.0f;
+
+  // Children were added in build(): 0 brand, 1 new chat, 2 list, 3 settings.
+  if (childCount() > 0) {
+    child(0)->arrange(cx::Rect{innerX, brandY, innerW, brandH});
+  }
+
+  const f32 newChatY = brandY + brandH;
+  const f32 settingsH = 44.0f;
+  const f32 settingsY = content.bottom() - 8.0f - settingsH;
+
+  newChat_->arrange(cx::Rect{innerX, newChatY, innerW, rowButtonHeight});
+
+  const f32 listTop = newChatY + rowButtonHeight + 20.0f;
+  const f32 listBottom = settingsY - 8.0f;
+
+  list_->arrange(
+      cx::Rect{innerX, listTop, innerW,
+               listBottom - listTop > 20.0f ? listBottom - listTop : 20.0f});
+  settings_->arrange(cx::Rect{innerX, settingsY, innerW, settingsH});
 }
 
 // ---- MessageView ---------------------------------------------------------
@@ -371,20 +779,21 @@ MessageView::~MessageView() = default;
 void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   message_ = message;
   user_ = message != nullptr && message->role == chat::Role::User;
+  system_ = message != nullptr && message->role == chat::Role::System;
 
-  who_ = root.make<cx::Label>();
   text_ = root.make<cx::Paragraph>();
   reasoning_ = root.make<cx::Paragraph>();
+  thought_ = root.make<CaptionLabel>(13.0f);
 
-  who_->setText(user_
-                    ? cx::StringView(u8"You")
-                    : (message != nullptr && message->role == chat::Role::System
-                           ? cx::StringView(u8"System")
-                           : cx::StringView(u8"Assistant")));
-  who_->setMuted(true);
+  thought_->setText(cx::StringView(u8"Thought"));
+  thought_->setTone(palette::secondary);
   reasoning_->setMuted(true);
 
-  addChild(who_);
+  if (system_) {
+    text_->setMuted(true);
+  }
+
+  addChild(thought_);
   addChild(reasoning_);
   addChild(text_);
 
@@ -403,33 +812,28 @@ void MessageView::refresh() {
 
   if (empty) {
     // A request that has not produced a token yet (or was stopped immediately)
-    // keeps the bubble visible with a placeholder instead of a bare "Assistant"
-    // caption.
+    // keeps the message visible with a placeholder instead of nothing.
     shown = stl::StringView(u8"\xE2\x80\xA6");
   }
 
   text_->setText(shown);
   reasoning_->setText(stl::StringView(message_->reasoning));
-  hasReasoning_ = !message_->reasoning.empty();
+  hasReasoning_ = !message_->reasoning.empty() && !user_;
 }
 
-f32 MessageView::innerWidth(cx::Rect content) const {
-  const cx::Rect bubble =
-      user_ ? cx::Rect{content.x + content.w * (1.0f - userBubbleShare),
-                       content.y, content.w * userBubbleShare, content.h}
-            : content;
+cx::f32 MessageView::bubbleWidthFor(f32 width) const {
+  const f32 maxBubble = width > 88.0f ? width - 88.0f : width;
+  const f32 maxInner = maxBubble - 2.0f * bubblePaddingX;
 
-  return bubble.w - 2.0f * bubblePadding;
-}
-
-cx::Rect MessageView::bubbleRect(cx::Rect content) const {
-  if (!user_) {
-    return content;
+  if (text_ == nullptr || maxInner <= 0.0f) {
+    return maxBubble > 0.0f ? maxBubble : 0.0f;
   }
 
-  const f32 width = content.w * userBubbleShare;
+  const cx::Size natural =
+      text_->measure(cx::Constraints{maxInner, cx::unboundedSize});
+  const f32 widthOfText = natural.w + 2.0f * bubblePaddingX;
 
-  return cx::Rect{content.x + content.w - width, content.y, width, content.h};
+  return widthOfText < maxBubble ? widthOfText : maxBubble;
 }
 
 cx::Size MessageView::measureContent(cx::Constraints constraints) const {
@@ -438,44 +842,90 @@ cx::Size MessageView::measureContent(cx::Constraints constraints) const {
   }
 
   const f32 width =
-      constraints.unboundedWidth() ? 640.0f : constraints.maxWidth;
-  const f32 bubbleWidth = user_ ? width * userBubbleShare : width;
-  const f32 inner = bubbleWidth - 2.0f * bubblePadding;
-  f32 height = 2.0f * bubblePadding + lineHeight();
+      constraints.unboundedWidth() ? columnMaxWidth - 2.0f * columnPadding
+                                   : constraints.maxWidth;
 
-  if (hasReasoning_) {
-    height += bubbleGap + measureHeight(reasoning_, inner);
+  if (user_) {
+    const f32 bubbleWidth = bubbleWidthFor(width);
+    const f32 inner = bubbleWidth > 2.0f * bubblePaddingX
+                          ? bubbleWidth - 2.0f * bubblePaddingX
+                          : 1.0f;
+    const f32 textHeight =
+        text_->measure(cx::Constraints{inner, cx::unboundedSize}).h;
+
+    return cx::clampSize(
+        cx::Size{width, textHeight + 2.0f * bubblePaddingY}, constraints);
   }
 
-  height += bubbleGap + measureHeight(text_, inner);
+  f32 height = 0.0f;
+
+  if (hasReasoning_) {
+    height += 22.0f + 4.0f;
+
+    const f32 reasoningWidth = width - 14.0f;
+
+    height +=
+        measureHeight(reasoning_, reasoningWidth > 1.0f ? reasoningWidth : 1.0f) +
+        12.0f;
+  }
+
+  height += measureHeight(text_, width > 1.0f ? width : 1.0f);
 
   return cx::clampSize(cx::Size{width, height}, constraints);
 }
 
 void MessageView::arrangeContent(cx::Rect content) {
-  if (message_ == nullptr || text_ == nullptr || who_ == nullptr ||
-      reasoning_ == nullptr) {
+  if (message_ == nullptr || text_ == nullptr || reasoning_ == nullptr ||
+      thought_ == nullptr) {
     return;
   }
 
-  bubble_ = bubbleRect(content);
+  if (user_) {
+    const f32 bubbleWidth = bubbleWidthFor(content.w);
+    const f32 bubbleHeight = content.h;
 
-  const cx::Rect inner{bubble_.x + bubblePadding, bubble_.y + bubblePadding,
-                       bubble_.w - 2.0f * bubblePadding,
-                       bubble_.h - 2.0f * bubblePadding};
-  f32 y = inner.y;
+    bubble_ = cx::Rect{content.x + content.w - bubbleWidth, content.y,
+                       bubbleWidth, bubbleHeight};
 
-  who_->arrange(cx::Rect{inner.x, y, inner.w, lineHeight()});
-  y += lineHeight() + bubbleGap;
+    const cx::Rect inner{
+        bubble_.x + bubblePaddingX, bubble_.y + bubblePaddingY,
+        bubble_.w - 2.0f * bubblePaddingX,
+        bubble_.h - 2.0f * bubblePaddingY};
 
-  if (hasReasoning_) {
-    const f32 h = measureHeight(reasoning_, inner.w);
+    text_->arrange(inner);
+    thought_->arrange(cx::Rect{});
+    reasoning_->arrange(cx::Rect{});
 
-    reasoning_->arrange(cx::Rect{inner.x, y, inner.w, h});
-    y += h + bubbleGap;
+    return;
   }
 
-  text_->arrange(cx::Rect{inner.x, y, inner.w, measureHeight(text_, inner.w)});
+  f32 y = content.y;
+
+  if (hasReasoning_) {
+    thoughtRect_ = cx::Rect{content.x, y, content.w, 22.0f};
+    thought_->arrange(
+        cx::Rect{content.x + 14.0f, y, content.w - 14.0f, 22.0f});
+    y += 22.0f + 4.0f;
+
+    const f32 reasoningWidth = content.w - 14.0f;
+    const f32 reasoningHeight = measureHeight(
+        reasoning_, reasoningWidth > 1.0f ? reasoningWidth : 1.0f);
+
+    reasoningRect_ =
+        cx::Rect{content.x + 14.0f, y, reasoningWidth, reasoningHeight};
+    reasoning_->arrange(reasoningRect_);
+    y += reasoningHeight + 12.0f;
+  } else {
+    thoughtRect_ = cx::Rect{};
+    reasoningRect_ = cx::Rect{};
+    thought_->arrange(cx::Rect{});
+    reasoning_->arrange(cx::Rect{});
+  }
+
+  const f32 textHeight =
+      measureHeight(text_, content.w > 1.0f ? content.w : 1.0f);
+
+  text_->arrange(cx::Rect{content.x, y, content.w, textHeight});
 }
 
 void MessageView::paint(cx::DrawList &out) const {
@@ -483,23 +933,30 @@ void MessageView::paint(cx::DrawList &out) const {
     return;
   }
 
-  const cx::Theme &theme = cx::bricksTheme();
-  cx::Color tone = theme.surface;
-
   if (user_) {
-    tone = cx::blend(theme.surface, theme.accent, 0.55f);
-  } else if (message_->role == chat::Role::System) {
-    tone = cx::blend(theme.surface, theme.pageBackground, 0.4f);
+    out.round(bubble_, 20.0f, palette::bubble);
+
+    return;
   }
 
-  out.round(bubble_, theme.radius, tone);
+  if (hasReasoning_) {
+    // A small brand mark next to the title and the vertical rule that sets the
+    // muted reasoning apart from the answer, like the demo's "Thought" block.
+    out.round(cx::Rect{thoughtRect_.x + 2.0f,
+                       thoughtRect_.y + (thoughtRect_.h - 8.0f) * 0.5f, 8.0f,
+                       8.0f},
+              4.0f, palette::brandText);
+    out.rect(cx::Rect{reasoningRect_.x - 11.0f, reasoningRect_.y, 1.0f,
+                      reasoningRect_.h},
+             palette::ruleLine);
+  }
 }
 
 // ---- MessageList ---------------------------------------------------------
 
 MessageList::MessageList() noexcept {
   setClipsChildren(true);
-  setPadding(columnPadding);
+  setPadding(0.0f);
 }
 
 MessageList::~MessageList() = default;
@@ -566,36 +1023,50 @@ void MessageList::scrollToBottom() {
   stickToBottom_ = true;
 }
 
+namespace {
+cx::Rect columnOf(cx::Rect content) {
+  f32 width = content.w - 40.0f;
+
+  if (width > columnMaxWidth - 2.0f * columnPadding) {
+    width = columnMaxWidth - 2.0f * columnPadding;
+  }
+  if (width < 1.0f) {
+    width = 1.0f;
+  }
+
+  return cx::Rect{content.x + (content.w - width) * 0.5f, content.y, width,
+                  content.h};
+}
+} // namespace
+
 void MessageList::paint(cx::DrawList &out) const {
-  out.rect(bounds(), cx::bricksTheme().pageBackground);
+  out.rect(bounds(), palette::pageBackground);
   paintIndicators(out);
 
   if (childCount() != 0) {
     return;
   }
 
-  const cx::Theme &theme = cx::bricksTheme();
-  const cx::TextMetrics metrics =
-      cx::bricksTextBackend().metrics(theme.textStyle);
-  const cx::Rect box = bounds();
-  const cx::Rect inner{box.x + columnPadding, box.y + columnPadding,
-                       box.w - 2.0f * columnPadding,
-                       box.h - 2.0f * columnPadding};
+  const cx::Rect column = columnOf(bounds());
+  const cx::TextStyle style{15.0f};
+  const cx::TextMetrics metrics = cx::bricksTextBackend().metrics(style);
 
-  out.text(cx::Point{inner.x, inner.y + metrics.ascent},
+  out.clip(bounds());
+  out.text(cx::Point{column.x + 4.0f, column.y + 40.0f + metrics.ascent},
            cx::StringView(u8"Start the conversation: type a message below and "
                           u8"press Enter."),
-           theme.muted);
+           palette::tertiary, style);
+  out.unclip();
 }
 
 cx::Size MessageList::measureContent(cx::Constraints constraints) const {
   const f32 width =
-      constraints.unboundedWidth() ? 720.0f : constraints.maxWidth;
-  const f32 inner = width - 2.0f * padding();
-  f32 height = 2.0f * padding();
+      constraints.unboundedWidth() ? 919.0f : constraints.maxWidth;
+  const cx::Rect column = columnOf(cx::Rect{0.0f, 0.0f, width, 0.0f});
+  f32 height = 24.0f + 24.0f;
 
   for (size_t i = 0; i < childCount(); ++i) {
-    height += measureHeight(child(i), inner);
+    height += measureHeight(child(i), column.w);
 
     if (i + 1 < childCount()) {
       height += messageGap;
@@ -611,20 +1082,20 @@ void MessageList::arrangeContent(cx::Rect content) {
   // grows) the children: comparing the offset against the *new* extent would
   // read as "the reader scrolled away" on every streaming update.
   const cx::Point previousLimit = maxScroll();
+  const cx::Rect column = columnOf(content);
 
-  f32 y = content.y;
-  const f32 width = content.w;
+  f32 y = content.y + 24.0f;
 
   for (size_t i = 0; i < childCount(); ++i) {
     cx::View *bubble = child(i);
-    const f32 bubbleHeight =
-        bubble->measure(cx::Constraints{width, cx::unboundedSize}).h;
+    const f32 bubbleHeight = measureHeight(bubble, column.w);
 
-    bubble->arrange(cx::Rect{content.x, y, width, bubbleHeight});
+    bubble->arrange(cx::Rect{column.x, y, column.w, bubbleHeight});
     y += bubbleHeight + messageGap;
   }
 
-  const f32 total = y - content.y - (childCount() > 0 ? messageGap : 0.0f);
+  const f32 total =
+      y - content.y + 24.0f - (childCount() > 0 ? messageGap : 0.0f);
 
   contentHeight_ = total;
 
@@ -649,7 +1120,7 @@ void MessageList::arrangeContent(cx::Rect content) {
 
 // ---- SettingsPane --------------------------------------------------------
 
-SettingsPane::SettingsPane() noexcept { setPadding(columnPadding); }
+SettingsPane::SettingsPane() noexcept { setPadding(24.0f); }
 
 SettingsPane::~SettingsPane() = default;
 
@@ -658,9 +1129,10 @@ void SettingsPane::build(cx::ViewRoot &root, AppActions *app,
   app_ = app;
 
   heading_ = root.make<cx::Label>();
+
   heading_->setText(cx::StringView(u8"Settings"));
 
-  titleCaption_ = root.make<cx::Label>();
+  titleCaption_ = root.make<CaptionLabel>(12.0f);
   titleCaption_->setText(cx::StringView(u8"Chat title"));
   titleCaption_->setMuted(true);
 
@@ -668,7 +1140,7 @@ void SettingsPane::build(cx::ViewRoot &root, AppActions *app,
   title_->setHint(cx::StringView(u8"Chat title"));
   title_->setSubmit(cx::actionOf(this, &SettingsPane::apply));
 
-  promptCaption_ = root.make<cx::Label>();
+  promptCaption_ = root.make<CaptionLabel>(12.0f);
   promptCaption_->setText(
       cx::StringView(u8"System prompt (sent with every request)"));
   promptCaption_->setMuted(true);
@@ -681,9 +1153,13 @@ void SettingsPane::build(cx::ViewRoot &root, AppActions *app,
   apply_->setLabel(cx::StringView(u8"Save"));
   apply_->setClick(cx::actionOf(this, &SettingsPane::apply));
 
-  back_ = root.make<cx::Button>();
+  back_ = root.make<SecondaryButton>();
   back_->setLabel(cx::StringView(u8"Back"));
   back_->setClick(cx::actionOf(this, &SettingsPane::close));
+
+  clear_ = root.make<SecondaryButton>();
+  clear_->setLabel(cx::StringView(u8"Clear chat"));
+  clear_->setClick(cx::actionOf(this, &SettingsPane::clear));
 
   addChild(heading_);
   addChild(titleCaption_);
@@ -692,6 +1168,7 @@ void SettingsPane::build(cx::ViewRoot &root, AppActions *app,
   addChild(prompt_);
   addChild(apply_);
   addChild(back_);
+  addChild(clear_);
 
   reload(store);
 }
@@ -715,6 +1192,8 @@ cx::TextArea *SettingsPane::systemPromptField() const noexcept {
 
 cx::String *SettingsPane::titleField() const noexcept { return title_; }
 
+cx::Button *SettingsPane::clearButton() const noexcept { return clear_; }
+
 void SettingsPane::apply() {
   if (app_ == nullptr || title_ == nullptr || prompt_ == nullptr) {
     return;
@@ -726,6 +1205,12 @@ void SettingsPane::apply() {
 void SettingsPane::close() {
   if (app_ != nullptr) {
     app_->toggleSettings();
+  }
+}
+
+void SettingsPane::clear() {
+  if (app_ != nullptr) {
+    app_->clearChat();
   }
 }
 
@@ -743,30 +1228,35 @@ void SettingsPane::arrangeContent(cx::Rect content) {
   f32 y = content.y;
 
   heading_->arrange(cx::Rect{content.x, y, content.w, lineHeight()});
-  y += lineHeight() + rowGap;
+  y += lineHeight() + 14.0f;
 
-  titleCaption_->arrange(cx::Rect{content.x, y, content.w, lineHeight()});
-  y += lineHeight() + 2.0f;
+  titleCaption_->arrange(cx::Rect{content.x, y, content.w, 18.0f});
+  y += 18.0f + 4.0f;
 
   title_->arrange(cx::Rect{content.x, y, content.w,
                            lineHeight() + 2.0f * cx::bricksTheme().insetY});
-  y += title_->bounds().h + rowGap;
+  y += title_->bounds().h + 16.0f;
 
-  promptCaption_->arrange(cx::Rect{content.x, y, content.w, lineHeight()});
-  y += lineHeight() + 2.0f;
+  promptCaption_->arrange(cx::Rect{content.x, y, content.w, 18.0f});
+  y += 18.0f + 4.0f;
 
   const f32 buttonsHeight = lineHeight() + 2.0f * cx::bricksTheme().insetY;
-  const f32 promptHeight = content.bottom() - y - rowGap - buttonsHeight;
+  const f32 promptHeight = content.bottom() - y - 16.0f - buttonsHeight;
 
   prompt_->arrange(cx::Rect{content.x, y, content.w,
-                            promptHeight > 40.0f ? promptHeight : 40.0f});
+                            promptHeight > 60.0f ? promptHeight : 60.0f});
   y = content.bottom() - buttonsHeight;
 
-  const f32 buttonWidth = 120.0f;
+  const f32 gap = 8.0f;
+  const f32 buttonWidth = (content.w - 2.0f * gap) > 60.0f
+                              ? (content.w - 2.0f * gap) / 3.0f
+                              : 60.0f;
 
-  apply_->arrange(cx::Rect{content.x, y, buttonWidth, buttonsHeight});
-  back_->arrange(cx::Rect{content.x + buttonWidth + rowGap, y, buttonWidth,
-                          buttonsHeight});
+  clear_->arrange(cx::Rect{content.x, y, buttonWidth, buttonsHeight});
+  back_->arrange(
+      cx::Rect{content.x + buttonWidth + gap, y, buttonWidth, buttonsHeight});
+  apply_->arrange(cx::Rect{content.x + 2.0f * (buttonWidth + gap), y,
+                           buttonWidth, buttonsHeight});
 }
 
 // ---- MainPane ------------------------------------------------------------
@@ -779,22 +1269,19 @@ void MainPane::build(cx::ViewRoot &root, AppActions *app) {
   app_ = app;
   root_ = &root;
 
-  title_ = root.make<HeaderLabel>();
-  title_->setText(cx::StringView(u8"mini-llm-chat"));
+  auto *title = root.make<CaptionLabel>(15.0f);
 
-  model_ = root.make<HeaderLabel>();
-  model_->setMuted(true);
+  title->setText(cx::StringView(u8"mini-llm-chat"));
+  title->setTone(palette::text);
+  title_ = title;
 
-  status_ = root.make<HeaderLabel>();
-  status_->setMuted(true);
+  model_ = root.make<ModelPill>();
 
-  settingsButton_ = root.make<cx::Button>();
-  settingsButton_->setLabel(cx::StringView(u8"Settings"));
-  settingsButton_->setClick(cx::actionOf(app_, &AppActions::toggleSettings));
+  auto *status = root.make<CaptionLabel>(12.0f);
 
-  clearButton_ = root.make<cx::Button>();
-  clearButton_->setLabel(cx::StringView(u8"Clear"));
-  clearButton_->setClick(cx::actionOf(app_, &AppActions::clearChat));
+  status->setMuted(true);
+  status->setAlign(cx::TextAlign::Center);
+  status_ = status;
 
   messages_ = root.make<MessageList>();
   messages_->build(root);
@@ -803,21 +1290,19 @@ void MainPane::build(cx::ViewRoot &root, AppActions *app) {
   settings_->build(root, app, app->store());
 
   input_ = root.make<cx::TextArea>();
-  input_->setHint(cx::StringView(
-      u8"Write a message; Enter sends, Shift+Enter breaks the line"));
-  input_->setRows(2);
+  input_->setFlat(true);
+  input_->setHint(cx::StringView(u8"Enter a message"));
+  input_->setRows(1);
   input_->setMaxHeight(footerMaxHeight);
   input_->setSubmit(cx::actionOf(this, &MainPane::submitInput));
 
-  send_ = root.make<cx::Button>();
+  send_ = root.make<SendButton>();
   send_->setLabel(cx::StringView(u8"Send"));
   send_->setClick(cx::actionOf(this, &MainPane::submit));
 
   addChild(title_);
   addChild(model_);
   addChild(status_);
-  addChild(settingsButton_);
-  addChild(clearButton_);
   addChild(messages_);
   addChild(input_);
   addChild(send_);
@@ -862,43 +1347,20 @@ stl::StringView MainPane::interned(stl::StringView text) const {
 }
 
 void MainPane::applyHeaderText() {
-  // Fit each header value into the width its label will be arranged at. Labels
-  // do not clip on their own, and a fixed byte budget is wrong for other fonts,
-  // densities and window widths.
-  const auto fit = [](stl::StringView text, cx::f32 maxWidth) -> stl::Buffer {
-    if (maxWidth <= 8.0f || text.empty()) {
-      return stl::Buffer();
-    }
-
-    cx::TextBackend &backend = cx::bricksTextBackend();
-    const cx::TextStyle style = cx::bricksTheme().textStyle;
-
-    if (backend.shape(text, style).width <= maxWidth) {
-      return stl::Buffer(text);
-    }
-
-    for (u32 bytes = static_cast<u32>(text.length()); bytes > 1; --bytes) {
-      stl::Buffer candidate = shortenLabel(text, bytes - 1);
-
-      if (backend.shape(stl::StringView(candidate), style).width <= maxWidth) {
-        return candidate;
-      }
-    }
-
-    return shortenLabel(text, 1);
-  };
-
-  // A label holds a view, and the fitted text is built here: intern it in the
-  // tree's pool so the view outlives this call and the previous one stays
-  // readable while the label is compared against it.
+  // Fit each value into the width its label will be arranged at. Labels do not
+  // clip the shaped run on their own, and a fixed byte budget is wrong for
+  // other fonts, densities and window widths.
   if (title_ != nullptr) {
-    title_->setText(interned(fit(stl::StringView(titleText_), titleWidth_ - 6.0f)));
+    title_->setText(
+        interned(fitText(stl::StringView(titleText_), 15.0f, titleWidth_)));
   }
   if (model_ != nullptr) {
-    model_->setText(interned(fit(stl::StringView(modelText_), modelWidth_ - 6.0f)));
+    model_->setText(
+        interned(fitText(stl::StringView(modelText_), 13.0f, modelWidth_ - 30.0f)));
   }
   if (status_ != nullptr) {
-    status_->setText(interned(fit(stl::StringView(statusText_), statusWidth_ - 6.0f)));
+    status_->setText(
+        interned(fitText(stl::StringView(statusText_), 12.0f, statusWidth_)));
   }
 }
 
@@ -906,7 +1368,9 @@ void MainPane::setStatus(stl::StringView text, bool error) {
   statusText_ = stl::Buffer(text);
 
   if (status_ != nullptr) {
-    status_->setMuted(!error);
+    auto *caption = static_cast<CaptionLabel *>(status_);
+
+    caption->setTone(statusTone(error));
   }
 
   applyHeaderText();
@@ -979,54 +1443,77 @@ cx::Size MainPane::measureContent(cx::Constraints constraints) const {
 }
 
 void MainPane::arrangeContent(cx::Rect content) {
-  const cx::Theme &theme = cx::bricksTheme();
-  const f32 padding = theme.padding;
-  const f32 buttonHeight = lineHeight() + 2.0f * theme.insetY;
-  const f32 header = headerHeight > buttonHeight ? headerHeight : buttonHeight;
-  const f32 gap = theme.gap;
+  const f32 header = headerHeight;
+  const f32 side = 24.0f;
+  const f32 titleInset = 30.0f;
+  const f32 titleY = content.y + (header - metricsOf(15.0f).lineHeight) * 0.5f;
 
-  // Header: one line - title, active model, status, then the two buttons.
-  const f32 buttonWidth = 96.0f;
-  const f32 headerRight = content.right() - padding;
-  const f32 headerTop = content.y + (header - lineHeight()) * 0.5f;
-  const f32 titleWidth = content.w * 0.32f;
-  const f32 modelWidth = content.w * 0.2f;
-  const f32 statusWidth = content.w - 2.0f * padding - 2.0f * buttonWidth -
-                          2.0f * gap - titleWidth - modelWidth;
+  titleWidth_ = content.w - 2.0f * titleInset;
 
-  titleWidth_ = titleWidth;
-  modelWidth_ = modelWidth;
-  statusWidth_ = statusWidth > 0.0f ? statusWidth : 0.0f;
-  applyHeaderText();
+  if (title_ != nullptr) {
+    title_->arrange(cx::Rect{content.x + titleInset, titleY, titleWidth_,
+                             metricsOf(15.0f).lineHeight});
+  }
 
-  title_->arrange(
-      cx::Rect{content.x + padding, headerTop, titleWidth, lineHeight()});
-  model_->arrange(cx::Rect{content.x + padding + titleWidth, headerTop,
-                           modelWidth, lineHeight()});
-  status_->arrange(
-      cx::Rect{content.x + padding + titleWidth + modelWidth, headerTop,
-               statusWidth > 20.0f ? statusWidth : 20.0f, lineHeight()});
+  const f32 available = content.w - 2.0f * side;
+  const f32 composerWidth =
+      available < composerMaxWidth ? available : composerMaxWidth;
+  const f32 composerX = content.x + (content.w - composerWidth) * 0.5f;
 
-  clearButton_->arrange(cx::Rect{headerRight - buttonWidth, headerTop,
-                                 buttonWidth, buttonHeight});
-  settingsButton_->arrange(cx::Rect{headerRight - 2.0f * buttonWidth - gap,
-                                    headerTop, buttonWidth, buttonHeight});
-
-  const f32 footerWidth = content.w - 2.0f * padding;
-  const f32 inputWidth = footerWidth - sendButtonWidth - gap;
+  cx::f32 inputHeight = 56.0f;
 
   if (input_ != nullptr) {
     const f32 measured =
-        input_->measure(cx::Constraints{inputWidth, footerMaxHeight}).h;
+        input_->measure(cx::Constraints{composerWidth, footerMaxHeight}).h;
 
-    footerHeight_ = measured > 44.0f ? measured : 44.0f;
+    inputHeight = measured > 56.0f ? measured : 56.0f;
   }
 
-  const f32 footerY = content.bottom() - padding - footerHeight_;
-  const f32 bodyTop = content.y + header + gap;
-  const f32 bodyHeight = footerY - gap - bodyTop;
+  const f32 rowHeight = 34.0f;
+  const f32 composerHeight = inputHeight + 6.0f + rowHeight + 12.0f;
+  const f32 statusHeight = 18.0f;
+  const f32 statusGap = 6.0f;
+  const f32 bottomPad = 10.0f;
+  const f32 statusY = content.bottom() - bottomPad - statusHeight;
+  const f32 composerY = statusY - statusGap - composerHeight;
 
-  const cx::Rect body{content.x + padding, bodyTop, content.w - 2.0f * padding,
+  composer_ = cx::Rect{composerX, composerY, composerWidth, composerHeight};
+
+  if (input_ != nullptr) {
+    input_->arrange(cx::Rect{composerX, composerY, composerWidth, inputHeight});
+  }
+
+  composerRow_ = cx::Rect{composerX, composerY + inputHeight + 6.0f,
+                          composerWidth, rowHeight};
+
+  modelWidth_ = composerWidth * 0.55f;
+  statusWidth_ = composerWidth;
+  applyHeaderText();
+
+  if (model_ != nullptr) {
+    const f32 pillWidth =
+        model_->measure(cx::Constraints{modelWidth_, rowHeight}).w;
+    const f32 clamped = pillWidth > 24.0f ? pillWidth : 24.0f;
+
+    model_->arrange(
+        cx::Rect{composerX + 12.0f, composerRow_.y, clamped, rowHeight});
+  }
+
+  if (send_ != nullptr) {
+    send_->arrange(cx::Rect{composerX + composerWidth - 12.0f - sendButtonSize,
+                            composerRow_.y, sendButtonSize, sendButtonSize});
+  }
+
+  if (status_ != nullptr) {
+    status_->arrange(
+        cx::Rect{composerX, statusY, composerWidth, statusHeight});
+  }
+
+  const f32 bodyTop = content.y + header;
+  const f32 bodyBottom = composerY - 12.0f;
+  const f32 bodyHeight = bodyBottom - bodyTop;
+
+  const cx::Rect body{content.x, bodyTop, content.w,
                       bodyHeight > 40.0f ? bodyHeight : 40.0f};
 
   if (settingsVisible_) {
@@ -1035,10 +1522,24 @@ void MainPane::arrangeContent(cx::Rect content) {
     messages_->arrange(body);
   }
 
-  input_->arrange(
-      cx::Rect{content.x + padding, footerY, inputWidth, footerHeight_});
-  send_->arrange(cx::Rect{content.right() - padding - sendButtonWidth, footerY,
-                          sendButtonWidth, footerHeight_});
+  footerHeight_ = composerHeight + statusGap + statusHeight + bottomPad;
+}
+
+void MainPane::paint(cx::DrawList &out) const {
+  out.rect(bounds(), palette::pageBackground);
+
+  if (composer_.w <= 0.0f || composer_.h <= 0.0f) {
+    return;
+  }
+
+  const bool focusedInput = input_ != nullptr && input_->focused();
+  const cx::Color border =
+      focusedInput ? palette::pillBorder : palette::divider;
+
+  out.round(cx::Rect{composer_.x - 1.0f, composer_.y - 1.0f,
+                     composer_.w + 2.0f, composer_.h + 2.0f},
+            25.0f, border);
+  out.round(composer_, 24.0f, palette::surface);
 }
 
 // ---- ChatRoot ------------------------------------------------------------
@@ -1072,10 +1573,10 @@ cx::Size ChatRoot::measureContent(cx::Constraints constraints) const {
 }
 
 void ChatRoot::paint(cx::DrawList &out) const {
-  // The two panes paint their own surfaces, but the header strip between them
-  // is backgroundless: without this a window that reuses its canvas keeps the
+  // The two panes paint their own surfaces, but the seam between them is
+  // backgroundless: without this a window that reuses its canvas keeps the
   // previous frame's text under the new one.
-  out.rect(bounds(), cx::bricksTheme().pageBackground);
+  out.rect(bounds(), palette::pageBackground);
   cx::View::paint(out);
 }
 
