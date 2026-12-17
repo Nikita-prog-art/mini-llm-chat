@@ -31,10 +31,12 @@ and a round send button.
   answer stays plain text.
 * **Text selection and copy**: drag with the left button across the transcript
   (including rendered Markdown and TeX) to select, double-click a word to select
-  it (a TeX formula is selected whole), `Ctrl+A` to select the whole visible
-  transcript, `Ctrl+C` to copy and `Esc` to clear. Right-clicking the transcript
-  opens a menu with Copy, Select all and Clear selection. Copy takes the visible
-  text; a selected TeX formula copies its raw `$...$` / `$$...$$` source.
+  it (a TeX formula is selected whole), triple-click a line to select it, `Ctrl+A`
+  to select the whole visible transcript, `Ctrl+C` to copy and `Esc` to clear.
+  Right-clicking the transcript opens a menu with Copy, Select all and Clear
+  selection; right-clicking the composer opens Cut, Copy, Paste and Select all.
+  Copy takes the visible text; a selected TeX formula copies its raw `$...$` /
+  `$$...$$` source.
 * **Several conversations** in the sidebar, sorted newest-first by the last
   message activity (a new message or a freshly created chat moves to the top):
   new, select, delete, auto-title from the first user message, rename in the
@@ -117,9 +119,10 @@ chat [--headless] [--demo] [--shot=FILE.bmp] [--state=FILE.json]
 copy, cut and paste, arrows/`Home`/`End` move the caret (Up/Down keep the column
 across wrapped lines), `Esc` leaves the input. In the transcript, drag with the
 left button to select across messages (raw thoughts, plain text, rendered
-Markdown and TeX), double-click a word to select it, `Ctrl+A` selects the
-visible transcript, `Ctrl+C` copies and `Esc` clears the selection; right-click
-opens the transcript context menu (Copy, Select all, Clear selection). The wheel scrolls the transcript and the sidebar;
+Markdown and TeX), double-click a word or triple-click a line to select it,
+`Ctrl+A` selects the visible transcript, `Ctrl+C` copies and `Esc` clears the
+selection. Right-click opens a context menu: the transcript offers Copy, Select
+all and Clear selection, the composer offers Cut, Copy, Paste and Select all. The wheel scrolls the transcript and the sidebar;
 the transcript sticks to the bottom while a response streams unless you scroll
 up.
 

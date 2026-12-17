@@ -394,6 +394,7 @@ struct SelectableTextTarget {
   u32 length() const;
   u32 hit(cx::Point windowPoint) const;
   void wordRangeAt(cx::Point windowPoint, u32 &start, u32 &end) const;
+  void lineRangeAt(cx::Point windowPoint, u32 &start, u32 &end) const;
   bool hasSelection() const;
   void setSelection(u32 start, u32 end) const;
   void clearSelection() const;
@@ -465,6 +466,7 @@ private:
   cx::View *lastClickView_ = nullptr;
   cx::Point lastClickPoint_{};
   u64 lastClickUs_ = 0;
+  u32 clickCount_ = 1;
 };
 
 // A right-click menu over the transcript. While open it is a full-window
@@ -476,7 +478,8 @@ public:
   ContextMenu() noexcept;
   ~ContextMenu() override;
 
-  void open(cx::Point anchor, MessageList *list);
+  void openTranscript(cx::Point anchor, MessageList *list);
+  void openInput(cx::Point anchor, cx::TextArea *input);
   void close();
   bool isOpen() const noexcept;
 
@@ -491,12 +494,18 @@ protected:
   void paint(cx::DrawList &out) const override;
 
 private:
+  enum class Target : u8 { Transcript, Input };
+
+  u32 itemCount() const noexcept;
+  stl::StringView itemLabel(u32 index) const noexcept;
   cx::Rect box() const;
   int itemAt(cx::Point point) const;
   bool itemEnabled(u32 index) const;
   void activate(u32 index);
 
   MessageList *list_ = nullptr;
+  cx::TextArea *input_ = nullptr;
+  Target target_ = Target::Transcript;
   cx::Point anchor_{};
   int hover_ = -1;
   bool open_ = false;
@@ -595,6 +604,8 @@ private:
   cx::f32 footerHeight_ = 48.0f;
   cx::Rect composer_{};
   cx::Rect composerRow_{};
+  cx::Rect body_{};
+  bool hasLayout_ = false;
 };
 
 // The window root: sidebar on the left, main pane on the right.

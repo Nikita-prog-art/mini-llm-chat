@@ -1008,4 +1008,152 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(!menu->isOpen());
     STD_INSIST(!list->hasSelection());
   }
+
+  STD_TEST(TripleClickSelectsTheLine) {
+    Harness harness;
+    cx::clipboard().install(nullptr, nullptr, nullptr);
+    cx::clipboard().set(cx::StringView());
+
+    harness.store.addMessage(0, chat::Role::User,
+                             StringView(u8"alpha beta\ngamma delta"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *view = static_cast<chatui::MessageView *>(list->child(0));
+    cx::Paragraph *text = view->textView();
+
+    STD_INSIST(text != nullptr);
+
+    const cx::Rect box = text->windowBounds();
+    const cx::Point linePoint{box.x + 6.0f * 8.0f + 8.0f, box.y + 5.0f};
+    cx::Event event;
+
+    for (u32 click = 0; click < 3; ++click) {
+      event = cx::Event{};
+      event.type = cx::EventType::MouseDown;
+      event.button = cx::MouseButton::Left;
+      event.pos = linePoint;
+      STD_INSIST(harness.root.handle(event));
+
+      event = cx::Event{};
+      event.type = cx::EventType::MouseUp;
+      event.button = cx::MouseButton::Left;
+      event.pos = linePoint;
+      harness.root.handle(event);
+    }
+
+    STD_INSIST(list->hasSelection());
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"alpha beta"));
+  }
+
+  STD_TEST(InputContextMenuCutsCopiesPastesAndSelectsAll) {
+    Harness harness;
+    cx::clipboard().install(nullptr, nullptr, nullptr);
+    cx::clipboard().set(cx::StringView());
+
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    cx::TextArea *input = harness.ui->main()->input();
+    input->setValue(StringView(u8"hello"));
+    harness.ui->main()->focusInput();
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::ContextMenu *menu = harness.ui->contextMenu();
+    STD_INSIST(menu != nullptr);
+
+    const cx::Rect box = input->windowBounds();
+    const cx::Point point{box.x + box.w * 0.5f, box.y + box.h * 0.5f};
+
+    const auto mouse = [&](cx::EventType type, cx::MouseButton button,
+                           cx::Point at) {
+      cx::Event event;
+      event.type = type;
+      event.button = button;
+      event.pos = at;
+      return harness.root.handle(event);
+    };
+
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right, point));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Right, point);
+    STD_INSIST(menu->isOpen());
+
+    const cx::Rect selectAllItem = menu->itemBounds(3);
+    STD_INSIST(selectAllItem.w > 0.0f);
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     selectAllItem.center()));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left,
+          selectAllItem.center());
+    STD_INSIST(!menu->isOpen());
+    STD_INSIST(input->hasSelection());
+
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"hello"));
+
+    // Cut from the input menu copies and deletes the selection.
+    cx::clipboard().set(StringView());
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right, point));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Right, point);
+    STD_INSIST(menu->isOpen());
+
+    const cx::Rect cutItem = menu->itemBounds(0);
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     cutItem.center()));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left, cutItem.center());
+    STD_INSIST(!menu->isOpen());
+    STD_INSIST(input->Value().empty());
+    STD_INSIST(cx::clipboard().text() == StringView(u8"hello"));
+
+    // Paste from the input menu inserts the clipboard back.
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right, point));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Right, point);
+    STD_INSIST(menu->isOpen());
+
+    const cx::Rect pasteItem = menu->itemBounds(2);
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     pasteItem.center()));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left, pasteItem.center());
+    STD_INSIST(!menu->isOpen());
+    STD_INSIST(input->Value() == StringView(u8"hello"));
+  }
+
+  STD_TEST(ShiftEnterGrowingComposerDamagesTheMainPane) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"hello"));
+    harness.store.addMessage(0, chat::Role::Assistant,
+                             StringView(u8"a long enough answer to fill the page"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    cx::TextArea *input = harness.ui->main()->input();
+    input->setValue(StringView(
+        u8"line one\nline two\nline three\nline four\nline five"));
+    harness.ui->main()->focusInput();
+    harness.arrange(900.0f, 400.0f);
+
+    cx::DrawList frame;
+    STD_INSIST(harness.root.paint(frame));
+
+    cx::Damage consumed;
+    harness.root.takeDamage(consumed);
+
+    const cx::f32 oldHeight = input->windowBounds().h;
+
+    harness.key(cx::Key::Enter, cx::Mods::Shift);
+    harness.arrange(900.0f, 400.0f);
+
+    const cx::f32 newHeight = input->windowBounds().h;
+
+    STD_INSIST(newHeight > oldHeight);
+
+    const cx::Damage damage = harness.root.damage();
+    const cx::Rect main = harness.ui->main()->windowBounds();
+
+    STD_INSIST(!damage.empty());
+    STD_INSIST(damage.bounds().w >= main.w - 1.0f);
+    STD_INSIST(damage.bounds().h >= main.h - 1.0f);
+  }
 }

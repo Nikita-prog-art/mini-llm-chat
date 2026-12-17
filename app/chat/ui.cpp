@@ -1155,6 +1155,17 @@ void SelectableTextTarget::wordRangeAt(cx::Point windowPoint, u32 &start,
   }
 }
 
+void SelectableTextTarget::lineRangeAt(cx::Point windowPoint, u32 &start,
+                                        u32 &end) const {
+  start = 0;
+  end = 0;
+  if (paragraph != nullptr) {
+    paragraph->lineRangeAt(windowPoint, start, end);
+  } else if (markdown != nullptr) {
+    markdown->lineRangeAt(windowPoint, start, end);
+  }
+}
+
 bool SelectableTextTarget::hasSelection() const {
   if (paragraph != nullptr) {
     return paragraph->hasSelection();
@@ -1209,6 +1220,7 @@ void MessageList::clearChildren() {
   live_ = nullptr;
   lastClickValid_ = false;
   lastClickView_ = nullptr;
+  clickCount_ = 1;
 }
 
 void MessageList::sync(chat::ChatStore &store) {
@@ -1476,7 +1488,7 @@ bool MessageList::selectionMouseDown(cx::Event const &event) {
     }
 
     const u64 now = cx::nowUs();
-    bool doubleClick = false;
+    bool repeated = false;
 
     if (lastClickValid_ && lastClickView_ == targets[i].view &&
         now >= lastClickUs_ && now - lastClickUs_ <= 450000) {
@@ -1484,16 +1496,32 @@ bool MessageList::selectionMouseDown(cx::Event const &event) {
       const f32 dy = event.pos.y - lastClickPoint_.y;
       // 6 logical pixels of slop, like the platform double-click box.
       if (dx * dx + dy * dy <= 36.0f) {
-        doubleClick = true;
+        repeated = true;
       }
+    }
+
+    if (!repeated) {
+      clickCount_ = 1;
+    } else if (clickCount_ < 3) {
+      ++clickCount_;
     }
 
     clearSelection();
 
-    if (doubleClick) {
+    if (clickCount_ == 2) {
       u32 start = 0;
       u32 end = 0;
       targets[i].wordRangeAt(event.pos, start, end);
+      selectionAnchorView_ = targets[i].view;
+      selectionFocusView_ = targets[i].view;
+      selectionAnchorOffset_ = start;
+      selectionFocusOffset_ = end;
+      selecting_ = false;
+      applySelection();
+    } else if (clickCount_ == 3) {
+      u32 start = 0;
+      u32 end = 0;
+      targets[i].lineRangeAt(event.pos, start, end);
       selectionAnchorView_ = targets[i].view;
       selectionFocusView_ = targets[i].view;
       selectionAnchorOffset_ = start;
@@ -1517,6 +1545,7 @@ bool MessageList::selectionMouseDown(cx::Event const &event) {
 
   lastClickValid_ = false;
   lastClickView_ = nullptr;
+  clickCount_ = 1;
 
   if (hasSelectionState()) {
     clearSelection();
@@ -1749,7 +1778,20 @@ void MessageList::arrangeChildren(cx::Rect content) {
 // ---- ContextMenu ---------------------------------------------------------
 
 namespace {
-stl::StringView contextMenuItemLabel(u32 index) noexcept {
+stl::StringView contextMenuItemLabel(u32 index, bool inputTarget) noexcept {
+  if (inputTarget) {
+    switch (index) {
+    case 0:
+      return stl::StringView(u8"Cut");
+    case 1:
+      return stl::StringView(u8"Copy");
+    case 2:
+      return stl::StringView(u8"Paste");
+    default:
+      return stl::StringView(u8"Select all");
+    }
+  }
+
   switch (index) {
   case 0:
     return stl::StringView(u8"Copy");
@@ -1767,12 +1809,26 @@ ContextMenu::~ContextMenu() = default;
 
 bool ContextMenu::isOpen() const noexcept { return open_; }
 
-void ContextMenu::open(cx::Point anchor, MessageList *list) {
+void ContextMenu::openTranscript(cx::Point anchor, MessageList *list) {
   list_ = list;
+  input_ = nullptr;
+  target_ = Target::Transcript;
   anchor_ = anchor;
   hover_ = -1;
   open_ = true;
   setCanFocus(true);
+  invalidate();
+}
+
+void ContextMenu::openInput(cx::Point anchor, cx::TextArea *input) {
+  list_ = nullptr;
+  input_ = input;
+  target_ = Target::Input;
+  anchor_ = anchor;
+  hover_ = -1;
+  open_ = true;
+  setCanFocus(true);
+  cx::clipboard().refresh();
   invalidate();
 }
 
@@ -1785,18 +1841,29 @@ void ContextMenu::close() {
   hover_ = -1;
   invalidate();
 
-  if (list_ != nullptr) {
-    list_->focus();
+  cx::View *restore = target_ == Target::Input
+                          ? static_cast<cx::View *>(input_)
+                          : static_cast<cx::View *>(list_);
+  if (restore != nullptr) {
+    restore->focus();
   }
   // A closed overlay is not a Tab stop.
   setCanFocus(false);
+}
+
+u32 ContextMenu::itemCount() const noexcept {
+  return target_ == Target::Input ? 4u : 3u;
+}
+
+stl::StringView ContextMenu::itemLabel(u32 index) const noexcept {
+  return contextMenuItemLabel(index, target_ == Target::Input);
 }
 
 cx::Rect ContextMenu::box() const {
   const cx::Rect full = bounds();
   const f32 w = contextMenuWidth;
   const f32 h = 2.0f * contextMenuPadding +
-                static_cast<f32>(contextMenuItemCount) * contextMenuItemHeight;
+                static_cast<f32>(itemCount()) * contextMenuItemHeight;
   f32 x = anchor_.x;
   f32 y = anchor_.y;
 
@@ -1817,7 +1884,7 @@ cx::Rect ContextMenu::box() const {
 }
 
 cx::Rect ContextMenu::itemBounds(u32 index) const {
-  if (!open_ || index >= contextMenuItemCount) {
+  if (!open_ || index >= itemCount()) {
     return cx::Rect{};
   }
 
@@ -1846,10 +1913,25 @@ int ContextMenu::itemAt(cx::Point point) const {
   const u32 index = static_cast<u32>((point.y - (b.y + contextMenuPadding)) /
                                      contextMenuItemHeight);
 
-  return index < contextMenuItemCount ? static_cast<int>(index) : -1;
+  return index < itemCount() ? static_cast<int>(index) : -1;
 }
 
 bool ContextMenu::itemEnabled(u32 index) const {
+  if (target_ == Target::Input) {
+    if (input_ == nullptr) {
+      return false;
+    }
+    switch (index) {
+    case 0:
+    case 1:
+      return input_->hasSelection();
+    case 2:
+      return !cx::clipboard().empty();
+    default:
+      return true;
+    }
+  }
+
   if (index == 1) {
     return true;
   }
@@ -1857,8 +1939,35 @@ bool ContextMenu::itemEnabled(u32 index) const {
 }
 
 void ContextMenu::activate(u32 index) {
-  if (list_ == nullptr || index >= contextMenuItemCount ||
-      !itemEnabled(index)) {
+  if (index >= itemCount() || !itemEnabled(index)) {
+    return;
+  }
+
+  if (target_ == Target::Input) {
+    if (input_ == nullptr) {
+      return;
+    }
+
+    switch (index) {
+    case 0:
+      input_->cutSelection();
+      break;
+    case 1:
+      input_->copySelection();
+      break;
+    case 2:
+      input_->paste();
+      break;
+    default:
+      input_->selectAll();
+      break;
+    }
+
+    close();
+    return;
+  }
+
+  if (list_ == nullptr) {
     return;
   }
 
@@ -1945,23 +2054,29 @@ bool ContextMenu::onKeyDown(cx::Event const &event) {
   }
 
   const bool ctrl = cx::hasMod(event.mods, cx::Mods::Ctrl);
+  const u32 count = itemCount();
 
   if (event.key == cx::Key::Escape) {
     close();
     return true;
   }
   if (ctrl && event.key == cx::Key::C) {
-    activate(0);
-    return true;
-  }
-  if (ctrl && event.key == cx::Key::A) {
     activate(1);
     return true;
   }
+  if (ctrl && event.key == cx::Key::A) {
+    activate(target_ == Target::Input ? 3u : 1u);
+    return true;
+  }
   if (event.key == cx::Key::Enter || event.key == cx::Key::Space) {
-    u32 item = hover_ >= 0 ? static_cast<u32>(hover_) : 1u;
+    u32 item = hover_ >= 0 ? static_cast<u32>(hover_) : 0u;
     if (!itemEnabled(item)) {
-      item = 1u;
+      for (u32 i = 0; i < count; ++i) {
+        if (itemEnabled(i)) {
+          item = i;
+          break;
+        }
+      }
     }
     activate(item);
     return true;
@@ -1971,12 +2086,12 @@ bool ContextMenu::onKeyDown(cx::Event const &event) {
     const int step = up ? -1 : 1;
     int item = hover_;
 
-    for (u32 attempts = 0; attempts < contextMenuItemCount; ++attempts) {
+    for (u32 attempts = 0; attempts < count; ++attempts) {
       item += step;
       if (item < 0) {
-        item = static_cast<int>(contextMenuItemCount) - 1;
+        item = static_cast<int>(count) - 1;
       }
-      if (item >= static_cast<int>(contextMenuItemCount)) {
+      if (item >= static_cast<int>(count)) {
         item = 0;
       }
       if (itemEnabled(static_cast<u32>(item))) {
@@ -2000,12 +2115,13 @@ void ContextMenu::paint(cx::DrawList &out) const {
   const cx::Rect b = box();
   const cx::TextStyle style = cx::bricksTheme().textStyle;
   const cx::TextMetrics metrics = cx::bricksTextBackend().metrics(style);
+  const u32 count = itemCount();
 
   out.round(cx::Rect{b.x - 1.0f, b.y - 1.0f, b.w + 2.0f, b.h + 2.0f},
             11.0f, palette::ruleLine);
   out.round(b, 10.0f, palette::elevated);
 
-  for (u32 i = 0; i < contextMenuItemCount; ++i) {
+  for (u32 i = 0; i < count; ++i) {
     const cx::Rect item = itemBounds(i);
     const bool enabled = itemEnabled(i);
 
@@ -2016,7 +2132,7 @@ void ContextMenu::paint(cx::DrawList &out) const {
     const f32 baseline =
         item.y + (item.h - metrics.lineHeight) * 0.5f + metrics.ascent;
 
-    out.text(cx::Point{item.x + 10.0f, baseline}, contextMenuItemLabel(i),
+    out.text(cx::Point{item.x + 10.0f, baseline}, itemLabel(i),
              enabled ? palette::text : palette::caption, style);
   }
 }
@@ -2431,6 +2547,25 @@ void MainPane::arrangeContent(cx::Rect content) {
   }
 
   footerHeight_ = composerHeight + statusGap + statusHeight + bottomPad;
+
+  // Shift+Enter grows the composer and shrinks/moves the transcript viewport.
+  // Repainting only the input's old rectangle would leave stale transcript /
+  // composer pixels in the band the footer just claimed (or gave back); a
+  // geometry change therefore damages the whole main pane. Unchanged layouts
+  // (including a status-only frame) must not be damaged here.
+  const bool bodyChanged = body_.x != body.x || body_.y != body.y ||
+                           body_.w != body.w || body_.h != body.h;
+  const bool composerChanged = composer_.x != composerX ||
+                               composer_.y != composerY ||
+                               composer_.w != composerWidth ||
+                               composer_.h != composerHeight;
+
+  body_ = body;
+
+  if (hasLayout_ && (bodyChanged || composerChanged)) {
+    invalidate();
+  }
+  hasLayout_ = true;
 }
 
 void MainPane::paint(cx::DrawList &out) const {
@@ -2479,15 +2614,27 @@ ContextMenu *ChatRoot::contextMenu() const noexcept { return menu_; }
 bool ChatRoot::onEvent(cx::Event const &event) {
   if (event.type == cx::EventType::MouseDown &&
       event.button == cx::MouseButton::Right && menu_ != nullptr &&
-      main_ != nullptr && main_->messages() != nullptr &&
-      !main_->settingsVisible()) {
-    const cx::Rect box = main_->messages()->windowBounds();
+      main_ != nullptr) {
+    if (main_->messages() != nullptr && !main_->settingsVisible()) {
+      const cx::Rect box = main_->messages()->windowBounds();
 
-    if (event.pos.x >= box.x && event.pos.x < box.x + box.w &&
-        event.pos.y >= box.y && event.pos.y < box.y + box.h) {
-      menu_->open(event.pos, main_->messages());
-      menu_->focus();
-      return true;
+      if (event.pos.x >= box.x && event.pos.x < box.x + box.w &&
+          event.pos.y >= box.y && event.pos.y < box.y + box.h) {
+        menu_->openTranscript(event.pos, main_->messages());
+        menu_->focus();
+        return true;
+      }
+    }
+
+    if (main_->input() != nullptr) {
+      const cx::Rect box = main_->input()->windowBounds();
+
+      if (event.pos.x >= box.x && event.pos.x < box.x + box.w &&
+          event.pos.y >= box.y && event.pos.y < box.y + box.h) {
+        menu_->openInput(event.pos, main_->input());
+        menu_->focus();
+        return true;
+      }
     }
   }
 
