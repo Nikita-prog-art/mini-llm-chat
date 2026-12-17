@@ -461,6 +461,77 @@ void CaptionLabel::paint(cx::DrawList &out) const {
   paintLine(out, bounds(), Text(), size_, color, insetX_, Align());
 }
 
+ThoughtButton::ThoughtButton() noexcept {
+  setLabel(cx::StringView(u8"Thought"));
+}
+
+void ThoughtButton::setCollapsed(bool collapsed) {
+  if (collapsed_ == collapsed) {
+    return;
+  }
+
+  collapsed_ = collapsed;
+  invalidate();
+}
+
+cx::Size ThoughtButton::measureContent(cx::Constraints constraints) const {
+  const f32 width =
+      constraints.unboundedWidth() ? 200.0f : constraints.maxWidth;
+
+  return cx::clampSize(cx::Size{width, 22.0f}, constraints);
+}
+
+void ThoughtButton::paint(cx::DrawList &out) const {
+  const cx::Rect box = bounds();
+  cx::TextBackend &backend = cx::bricksTextBackend();
+  const cx::TextStyle style{13.0f};
+  const cx::TextMetrics metrics = backend.metrics(style);
+  const stl::StringView label(u8"Thought");
+  const f32 labelWidth = backend.measure(label, style);
+  const cx::TextStyle chevronStyle{12.0f};
+  const stl::StringView chevron =
+      collapsed_ ? stl::StringView(u8"\xE2\x96\xB8")
+                 : stl::StringView(u8"\xE2\x96\xBE");
+  const f32 chevronWidth = backend.measure(chevron, chevronStyle);
+  const f32 contentWidth =
+      14.0f + labelWidth + 7.0f + chevronWidth + 4.0f;
+  const cx::Rect hit{box.x, box.y, contentWidth, box.h};
+  const cx::ViewRoot *owner = root();
+  const bool hovered = owner != nullptr && owner->hovered() == this;
+
+  if (focused()) {
+    out.round(cx::Rect{hit.x - 2.0f, hit.y - 2.0f, hit.w + 4.0f,
+                       hit.h + 4.0f},
+              8.0f, cx::bricksTheme().focusRing);
+  }
+  if (hovered) {
+    out.round(hit, 6.0f,
+              cx::blend(palette::pageBackground, palette::text, 0.06f));
+  }
+
+  out.round(cx::Rect{box.x + 2.0f, box.y + (box.h - 8.0f) * 0.5f, 8.0f,
+                     8.0f},
+            4.0f, palette::brandText);
+
+  const f32 lineTop =
+      box.y + (box.h > metrics.lineHeight
+                   ? (box.h - metrics.lineHeight) * 0.5f
+                   : 0.0f);
+
+  out.text(cx::Point{box.x + 14.0f, lineTop + metrics.ascent}, label,
+           palette::secondary, style);
+
+  const cx::TextMetrics chevronMetrics = backend.metrics(chevronStyle);
+  const f32 chevronTop =
+      box.y + (box.h > chevronMetrics.lineHeight
+                   ? (box.h - chevronMetrics.lineHeight) * 0.5f
+                   : 0.0f);
+
+  out.text(cx::Point{box.x + 14.0f + labelWidth + 7.0f,
+                     chevronTop + chevronMetrics.ascent},
+           chevron, palette::tertiary, chevronStyle);
+}
+
 ModelPill::ModelPill() noexcept = default;
 
 cx::Size ModelPill::measureContent(cx::Constraints constraints) const {
@@ -699,8 +770,31 @@ void Sidebar::sync() {
   setMutedLabel(historyCaption);
   appendRow(historyCaption);
 
+  stl::Vector<chat::Conversation *> ordered{};
+
   for (u32 i = 0; i < app_->store().count(); ++i) {
-    chat::Conversation *conversation = app_->store().at(i);
+    ordered.pushBack(app_->store().at(i));
+  }
+
+  // Newest activity first: a chat with fewer messages but a newer last
+  // message outranks an older long conversation. Insertion sort keeps equal
+  // activities in store order (legacy files without timestamps fall back to
+  // their array order).
+  for (u32 i = 1; i < ordered.length(); ++i) {
+    chat::Conversation *key = ordered[i];
+    u32 j = i;
+
+    while (j > 0 &&
+           ordered[j - 1]->lastActivity < key->lastActivity) {
+      ordered.mut(j) = ordered[j - 1];
+      --j;
+    }
+
+    ordered.mut(j) = key;
+  }
+
+  for (u32 i = 0; i < ordered.length(); ++i) {
+    chat::Conversation *conversation = ordered[i];
 
     auto *row = root_->make<ChatRow>();
 
@@ -787,10 +881,10 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   text_ = root.make<cx::Paragraph>();
   reasoning_ = root.make<cx::Paragraph>();
   markdownView_ = root.make<cx::MarkdownView>();
-  thought_ = root.make<CaptionLabel>(13.0f);
+  thought_ = root.make<ThoughtButton>();
 
-  thought_->setText(cx::StringView(u8"Thought"));
-  thought_->setTone(palette::secondary);
+  thought_->setClick(cx::actionOf(this, &MessageView::toggleReasoning));
+  thought_->setCollapsed(reasoningCollapsed_);
   reasoning_->setMuted(true);
 
   if (system_) {
@@ -838,6 +932,22 @@ void MessageView::setMarkdown(bool markdown) {
   refresh();
 }
 
+cx::Button *MessageView::reasoningToggle() const noexcept { return thought_; }
+
+bool MessageView::reasoningCollapsed() const noexcept {
+  return reasoningCollapsed_;
+}
+
+void MessageView::toggleReasoning() {
+  reasoningCollapsed_ = !reasoningCollapsed_;
+
+  if (thought_ != nullptr) {
+    thought_->setCollapsed(reasoningCollapsed_);
+  }
+
+  invalidate();
+}
+
 cx::f32 MessageView::bubbleWidthFor(f32 width) const {
   const f32 maxBubble = width > 88.0f ? width - 88.0f : width;
   const f32 maxInner = maxBubble - 2.0f * bubblePaddingX;
@@ -877,13 +987,18 @@ cx::Size MessageView::measureContent(cx::Constraints constraints) const {
   f32 height = 0.0f;
 
   if (hasReasoning_) {
-    height += 22.0f + 4.0f;
+    if (reasoningCollapsed_) {
+      height += 22.0f + 10.0f;
+    } else {
+      height += 22.0f + 4.0f;
 
-    const f32 reasoningWidth = width - 14.0f;
+      const f32 reasoningWidth = width - 14.0f;
 
-    height +=
-        measureHeight(reasoning_, reasoningWidth > 1.0f ? reasoningWidth : 1.0f) +
-        12.0f;
+      height += measureHeight(
+                    reasoning_,
+                    reasoningWidth > 1.0f ? reasoningWidth : 1.0f) +
+                12.0f;
+    }
   }
 
   cx::View *answer =
@@ -927,18 +1042,24 @@ void MessageView::arrangeContent(cx::Rect content) {
 
   if (hasReasoning_) {
     thoughtRect_ = cx::Rect{content.x, y, content.w, 22.0f};
-    thought_->arrange(
-        cx::Rect{content.x + 14.0f, y, content.w - 14.0f, 22.0f});
-    y += 22.0f + 4.0f;
+    thought_->arrange(thoughtRect_);
 
-    const f32 reasoningWidth = content.w - 14.0f;
-    const f32 reasoningHeight = measureHeight(
-        reasoning_, reasoningWidth > 1.0f ? reasoningWidth : 1.0f);
+    if (reasoningCollapsed_) {
+      y += 22.0f + 10.0f;
+      reasoningRect_ = cx::Rect{};
+      reasoning_->arrange(cx::Rect{});
+    } else {
+      y += 22.0f + 4.0f;
 
-    reasoningRect_ =
-        cx::Rect{content.x + 14.0f, y, reasoningWidth, reasoningHeight};
-    reasoning_->arrange(reasoningRect_);
-    y += reasoningHeight + 12.0f;
+      const f32 reasoningWidth = content.w - 14.0f;
+      const f32 reasoningHeight = measureHeight(
+          reasoning_, reasoningWidth > 1.0f ? reasoningWidth : 1.0f);
+
+      reasoningRect_ =
+          cx::Rect{content.x + 14.0f, y, reasoningWidth, reasoningHeight};
+      reasoning_->arrange(reasoningRect_);
+      y += reasoningHeight + 12.0f;
+    }
   } else {
     thoughtRect_ = cx::Rect{};
     reasoningRect_ = cx::Rect{};
@@ -978,17 +1099,12 @@ void MessageView::paint(cx::DrawList &out) const {
     return;
   }
 
-  if (hasReasoning_) {
-    // A small brand mark next to the title and the vertical rule that sets the
-    // muted reasoning apart from the answer, like the demo's "Thought" block.
-    const cx::Rect thought{thoughtRect_.x + dx, thoughtRect_.y + dy,
-                           thoughtRect_.w, thoughtRect_.h};
+  if (hasReasoning_ && !reasoningCollapsed_) {
+    // The vertical rule sets the muted reasoning apart from the answer, like
+    // the demo's "Thought" block; the header button paints the brand dot.
     const cx::Rect reasoning{reasoningRect_.x + dx, reasoningRect_.y + dy,
                              reasoningRect_.w, reasoningRect_.h};
 
-    out.round(cx::Rect{thought.x + 2.0f, thought.y + (thought.h - 8.0f) * 0.5f,
-                       8.0f, 8.0f},
-              4.0f, palette::brandText);
     out.rect(cx::Rect{reasoning.x - 11.0f, reasoning.y, 1.0f, reasoning.h},
              palette::ruleLine);
   }

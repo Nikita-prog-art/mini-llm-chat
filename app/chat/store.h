@@ -86,6 +86,11 @@ struct Message {
 struct Conversation {
   ArenaText title{};
   stl::Vector<Message *> messages{};
+  // Logical clock of the newest activity in this chat (creation or last added
+  // message): the sidebar shows chats newest-first. A monotonic counter rather
+  // than wall time keeps the order deterministic and independent of clock
+  // resolution across platforms; it is persisted so a reload keeps the order.
+  u64 lastActivity = 0;
 };
 
 class ChatStore {
@@ -180,5 +185,6 @@ private:
   stl::Buffer systemPrompt_{};
   u32 active_ = 0;
   u64 revision_ = 1;
+  u64 activity_ = 0;
 };
 } // namespace chat

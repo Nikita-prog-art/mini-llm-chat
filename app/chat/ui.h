@@ -195,6 +195,24 @@ private:
   bool customTone_ = false;
 };
 
+// The "Thought" header of an assistant message: a flat button spanning the
+// column that toggles the reasoning block. The blue dot, label and chevron are
+// painted here, so the whole header (not just the glyph) is the click target;
+// Button supplies focus, keyboard activation and the click action.
+class ThoughtButton : public cx::Button {
+public:
+  ThoughtButton() noexcept;
+
+  void setCollapsed(bool collapsed);
+
+protected:
+  cx::Size measureContent(cx::Constraints constraints) const override;
+  void paint(cx::DrawList &out) const override;
+
+private:
+  bool collapsed_ = false;
+};
+
 // The model chip inside the composer, styled like the demo's DeepThink pill.
 class ModelPill : public cx::Label {
 public:
@@ -317,6 +335,10 @@ public:
   // markdown/TeX instead of the raw source.
   void setMarkdown(bool markdown);
 
+  // The header toggle of the reasoning block, or null before build().
+  cx::Button *reasoningToggle() const noexcept;
+  bool reasoningCollapsed() const noexcept;
+
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
   void arrangeContent(cx::Rect content) override;
@@ -324,12 +346,14 @@ protected:
 
 private:
   cx::f32 bubbleWidthFor(cx::f32 width) const;
+  void toggleReasoning();
 
   chat::Message *message_ = nullptr;
   cx::Paragraph *text_ = nullptr;
   cx::Paragraph *reasoning_ = nullptr;
   cx::MarkdownView *markdownView_ = nullptr;
-  CaptionLabel *thought_ = nullptr;
+  ThoughtButton *thought_ = nullptr;
+  bool reasoningCollapsed_ = false;
   bool user_ = false;
   bool hasReasoning_ = false;
   bool system_ = false;

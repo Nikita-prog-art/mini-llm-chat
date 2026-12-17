@@ -18,7 +18,9 @@ and a round send button.
 ## What it does
 
 * **Streaming answers over SSE**, including the `reasoning_content` deltas of a
-  reasoning model (rendered muted above the answer) and the final `finish_reason`.
+  reasoning model (rendered muted above the answer behind a collapsible
+  `Thought` header: click it or focus it and press Space/Enter to hide/show the
+  block) and the final `finish_reason`.
 * **Markdown and TeX for the answer**: when generation finishes, the model's text
   (never the thought block) is re-rendered as Markdown — headings, **bold**,
   *italic*, inline code, fenced code cards, bullet/ordered lists, blockquotes
@@ -27,8 +29,10 @@ and a round send button.
   integrals with limits, matrices and aligned rows. A formula outside the
   supported subset stays visible as its source text. While tokens stream, the
   answer stays plain text.
-* **Several conversations** in the sidebar: new, select, delete, auto-title from
-  the first user message, rename in the settings pane.
+* **Several conversations** in the sidebar, sorted newest-first by the last
+  message activity (a new message or a freshly created chat moves to the top):
+  new, select, delete, auto-title from the first user message, rename in the
+  settings pane.
 * **Model picker** filled from `GET /v1/models`, with the active model marked in
   the list.
 * **System prompt** (sent with every request) and the chat title, edited in the

@@ -150,6 +150,27 @@ STD_TEST_SUITE(ChatStore) {
     STD_INSIST(store.revision() == afterModel);
   }
 
+  STD_TEST(LastActivityTracksNewestMessage) {
+    chat::ChatStore store;
+    chat::Conversation *first = store.activeConversation();
+
+    STD_INSIST(first->lastActivity > 0);
+
+    const u64 initial = first->lastActivity;
+
+    store.addMessage(0, chat::Role::User, StringView(u8"one"));
+    const u64 afterMessage = first->lastActivity;
+
+    STD_INSIST(afterMessage > initial);
+
+    chat::Conversation *second = store.createChat();
+
+    STD_INSIST(second->lastActivity > afterMessage);
+
+    store.addMessage(0, chat::Role::User, StringView(u8"two in first"));
+    STD_INSIST(first->lastActivity > second->lastActivity);
+  }
+
   STD_TEST(SerializesAndLoadsRoundTrip) {
     const stl::StringView path(u8".tmp/store_ut.json");
     chat::ChatStore store;
@@ -184,6 +205,9 @@ STD_TEST_SUITE(ChatStore) {
     STD_INSIST(StringView(loaded.at(0)->messages[1]->reasoning) ==
                StringView(u8"because"));
     STD_INSIST(StringView(loaded.at(1)->title) == StringView(u8"second chat"));
+    STD_INSIST(loaded.at(0)->lastActivity == store.at(0)->lastActivity);
+    STD_INSIST(loaded.at(1)->lastActivity == store.at(1)->lastActivity);
+    STD_INSIST(loaded.at(1)->lastActivity > loaded.at(0)->lastActivity);
 
     remove(".tmp/store_ut.json");
   }
@@ -210,6 +234,29 @@ STD_TEST_SUITE(ChatStore) {
     STD_INSIST(StringView(store.model()) == chat::ChatStore::defaultModel());
 
     remove(".tmp/store_ut_garbage.json");
+  }
+
+  STD_TEST(LoadWithoutLastActivityStillWorks) {
+    const stl::StringView path(u8".tmp/store_ut_legacy.json");
+    FILE *file = fopen(".tmp/store_ut_legacy.json", "wb");
+
+    STD_INSIST(file != nullptr);
+    fputs("{\"version\":1,\"model\":\"m\",\"system_prompt\":\"\","
+          "\"active\":0,\"chats\":[{\"title\":\"old\",\"messages\":[]},"
+          "{\"title\":\"new\",\"messages\":[]}]}",
+          file);
+    fclose(file);
+
+    chat::ChatStore store;
+
+    STD_INSIST(store.load(path));
+    STD_INSIST(store.count() == 2);
+    STD_INSIST(StringView(store.at(0)->title) == StringView(u8"old"));
+    STD_INSIST(StringView(store.at(1)->title) == StringView(u8"new"));
+    // Missing timestamps fall back to the saved array order.
+    STD_INSIST(store.at(1)->lastActivity > store.at(0)->lastActivity);
+
+    remove(".tmp/store_ut_legacy.json");
   }
 
   STD_TEST(DefaultPathHonoursEnvOverride) {

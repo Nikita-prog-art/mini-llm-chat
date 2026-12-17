@@ -313,25 +313,40 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(harness.actions.newChats == 1);
   }
 
-  STD_TEST(ChatRowSelectsTheConversation) {
+  STD_TEST(ChatsAreSortedByLastMessage) {
     Harness harness;
 
-    harness.store.createChat();
     harness.store.addMessage(0, chat::Role::User, StringView(u8"first"));
+    harness.store.createChat();
     harness.store.addMessage(1, chat::Role::User, StringView(u8"second"));
-    harness.store.selectChat(1);
     harness.sync();
     harness.arrange();
 
-    auto *row = harness.ui->sidebar()->chatRow(0);
+    chatui::Sidebar *sidebar = harness.ui->sidebar();
 
-    STD_INSIST(row != nullptr);
-    STD_INSIST(row->titleButton() != nullptr);
+    // The newest message is in the second chat, so it takes the top row even
+    // though it was created later in the store array.
+    STD_INSIST(sidebar->chatRow(0) != nullptr);
+    STD_INSIST(sidebar->chatRow(1) != nullptr);
+    STD_INSIST(sidebar->chatRow(0)->titleButton()->conversation() ==
+               harness.store.at(1));
+    STD_INSIST(sidebar->chatRow(1)->titleButton()->conversation() ==
+               harness.store.at(0));
+
+    // A new message in the older chat moves it to the top on the next sync.
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"again"));
+    harness.sync();
+    harness.arrange();
+
+    STD_INSIST(sidebar->chatRow(0)->titleButton()->conversation() ==
+               harness.store.at(0));
+    STD_INSIST(sidebar->chatRow(1)->titleButton()->conversation() ==
+               harness.store.at(1));
+
+    // Clicking a row selects that conversation.
+    harness.click(sidebar->chatRow(1)->titleButton());
+
     STD_INSIST(harness.store.active() == 1);
-
-    harness.click(row->titleButton());
-
-    STD_INSIST(harness.store.active() == 0);
   }
 
   STD_TEST(DeleteButtonDeletesTheConversation) {
@@ -621,6 +636,70 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(!hasText(rich, StringView(u8"**bold** answer")));
     STD_INSIST(hasText(rich, StringView(u8"**literal** user")));
     STD_INSIST(hasText(rich, StringView(u8"think **raw**")));
+  }
+
+  STD_TEST(ThoughtHeaderCollapsesReasoning) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"question"));
+    auto *answer =
+        harness.store.addMessage(0, chat::Role::Assistant,
+                                 StringView(u8"final answer"));
+    harness.store.appendReasoning(answer, StringView(u8"secret reasoning"));
+    harness.sync();
+    harness.arrange();
+
+    auto *view = static_cast<chatui::MessageView *>(
+        harness.ui->main()->messages()->child(1));
+
+    STD_INSIST(view != nullptr);
+    STD_INSIST(view->reasoningToggle() != nullptr);
+    STD_INSIST(!view->reasoningCollapsed());
+
+    const auto hasText = [](cx::DrawList const &list, stl::StringView needle) {
+      for (size_t i = 0; i < list.size(); ++i) {
+        const cx::DrawCommand &command = list.commands()[i];
+
+        if (command.kind == cx::DrawCommandKind::Text &&
+            command.text == needle) {
+          return true;
+        }
+      }
+
+      return false;
+    };
+    const cx::f32 expandedHeight = view->bounds().h;
+
+    cx::DrawList open;
+
+    harness.root.invalidate();
+    STD_INSIST(harness.root.paint(open));
+    STD_INSIST(hasText(open, StringView(u8"secret reasoning")));
+    STD_INSIST(hasText(open, StringView(u8"answer")));
+
+    harness.click(view->reasoningToggle());
+    harness.arrange();
+
+    STD_INSIST(view->reasoningCollapsed());
+    STD_INSIST(view->bounds().h < expandedHeight);
+
+    cx::DrawList closed;
+
+    harness.root.invalidate();
+    STD_INSIST(harness.root.paint(closed));
+    STD_INSIST(!hasText(closed, StringView(u8"secret reasoning")));
+    STD_INSIST(hasText(closed, StringView(u8"answer")));
+
+    harness.click(view->reasoningToggle());
+    harness.arrange();
+
+    STD_INSIST(!view->reasoningCollapsed());
+
+    cx::DrawList reopened;
+
+    harness.root.invalidate();
+    STD_INSIST(harness.root.paint(reopened));
+    STD_INSIST(hasText(reopened, StringView(u8"secret reasoning")));
   }
 
   STD_TEST(WheelUpUnsticksTheTranscript) {

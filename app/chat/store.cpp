@@ -216,6 +216,7 @@ Conversation *ChatStore::createChatInternal(stl::StringView title) {
   conversation->title.bindPool(pool_.mutPtr());
 
   conversation->title = stl::Buffer(title);
+  conversation->lastActivity = ++activity_;
 
   chats_.pushBack(conversation);
 
@@ -286,6 +287,7 @@ Message *ChatStore::addMessage(u32 chatIndex, Role role, stl::StringView text) {
   }
 
   conversation->messages.pushBack(message);
+  conversation->lastActivity = ++activity_;
 
   if (role == Role::User) {
     autoTitle(chatIndex, text);
@@ -503,6 +505,17 @@ bool ChatStore::load(stl::StringView path) {
 
       Conversation *conversation = createChatInternal(title);
 
+      if (JsonNode const *activity =
+              entry->member(stl::StringView(u8"last_activity"));
+          activity != nullptr && activity->type() == JsonType::Number &&
+          activity->number() >= 0.0) {
+        conversation->lastActivity = static_cast<u64>(activity->number());
+
+        if (conversation->lastActivity > activity_) {
+          activity_ = conversation->lastActivity;
+        }
+      }
+
       if (JsonNode const *messages =
               entry->member(stl::StringView(u8"messages"));
           messages != nullptr && messages->type() == JsonType::Array) {
@@ -583,6 +596,12 @@ void ChatStore::serialize(stl::Buffer &out) const {
 
     appendLiteral(out, "{\"title\":");
     jsonAppendString(out, stl::StringView(conversation->title));
+
+    const int activityLength = snprintf(
+        number, sizeof(number), ",\"last_activity\":%llu",
+        static_cast<unsigned long long>(conversation->lastActivity));
+
+    out.append(number, static_cast<size_t>(activityLength > 0 ? activityLength : 0));
     appendLiteral(out, ",\"messages\":[");
 
     for (size_t m = 0; m < conversation->messages.length(); ++m) {
