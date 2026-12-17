@@ -1236,4 +1236,62 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(cx::clipboard().text() ==
                StringView(u8"alpha beta\ngamma delta"));
   }
+
+  STD_TEST(ComposerMouseSelectionAndOutsideReleaseWork) {
+    Harness harness;
+    cx::clipboard().install(nullptr, nullptr, nullptr);
+    cx::clipboard().set(cx::StringView());
+
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    cx::TextArea *input = harness.ui->main()->input();
+    input->setValue(StringView(u8"hello world"));
+    harness.ui->main()->focusInput();
+    harness.arrange(900.0f, 400.0f);
+
+    const cx::Rect inputBox = input->windowBounds();
+    const cx::Rect transcriptBox =
+        harness.ui->main()->messages()->windowBounds();
+    const cx::Rect viewBox{inputBox.x + cx::bricksTheme().insetX,
+                           inputBox.y + cx::bricksTheme().insetY, 0.0f, 0.0f};
+    const cx::Point y0{0.0f, viewBox.y + 5.0f};
+
+    const auto mouse = [&](cx::EventType type, cx::MouseButton button,
+                           cx::Point point) {
+      cx::Event event;
+      event.type = type;
+      event.button = button;
+      event.pos = point;
+      return harness.root.handle(event);
+    };
+
+    // A drag inside the field selects "hello".
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     cx::Point{viewBox.x + 2.0f, y0.y}));
+    STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                     cx::Point{viewBox.x + 5.0f * 8.0f + 2.0f, y0.y}));
+    STD_INSIST(mouse(cx::EventType::MouseUp, cx::MouseButton::Left,
+                     cx::Point{viewBox.x + 5.0f * 8.0f + 2.0f, y0.y}));
+
+    STD_INSIST(input->selection() == StringView(u8"hello"));
+
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"hello"));
+
+    // Dragging out of the field into the transcript keeps extending and
+    // releasing there ends the drag through ChatRoot's forwarding.
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     cx::Point{viewBox.x + 2.0f, y0.y}));
+    STD_INSIST(input->selectionDragging());
+    STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                     cx::Point{transcriptBox.x + transcriptBox.w * 0.5f,
+                               transcriptBox.y + transcriptBox.h * 0.5f}));
+    STD_INSIST(mouse(cx::EventType::MouseUp, cx::MouseButton::Left,
+                     cx::Point{transcriptBox.x + transcriptBox.w * 0.5f,
+                               transcriptBox.y + transcriptBox.h * 0.5f}));
+
+    STD_INSIST(!input->selectionDragging());
+    STD_INSIST(input->selection() == StringView(u8"hello world"));
+  }
 }

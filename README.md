@@ -117,7 +117,9 @@ chat [--headless] [--demo] [--shot=FILE.bmp] [--state=FILE.json]
 
 `Enter` sends, `Shift+Enter` inserts a newline, `Ctrl+A/C/X/V` select all,
 copy, cut and paste, arrows/`Home`/`End` move the caret (Up/Down keep the column
-across wrapped lines), `Esc` leaves the input. In the transcript, drag with the
+across wrapped lines), `Esc` leaves the input. In the composer, dragging selects
+text, double-click selects a word, triple-click selects a paragraph (dragging
+continues the selection), and the wheel scrolls the field when it overflows. In the transcript, drag with the
 left button to select across messages (raw thoughts, plain text, rendered
 Markdown and TeX), double-click a word or triple-click a paragraph to select it (dragging
 continues the selection),

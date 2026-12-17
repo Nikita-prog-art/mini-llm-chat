@@ -2755,6 +2755,13 @@ bool ChatRoot::onEvent(cx::Event const &event) {
 
   if ((event.type == cx::EventType::MouseMove ||
        event.type == cx::EventType::MouseUp) &&
+      main_ != nullptr && main_->input() != nullptr &&
+      main_->input()->selectionDragging()) {
+    return main_->input()->handleSelectionDrag(event);
+  }
+
+  if ((event.type == cx::EventType::MouseMove ||
+       event.type == cx::EventType::MouseUp) &&
       main_ != nullptr && main_->messages() != nullptr &&
       main_->messages()->selectionDragging()) {
     return main_->messages()->handleSelectionDrag(event);
