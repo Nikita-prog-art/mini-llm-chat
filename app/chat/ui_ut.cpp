@@ -741,6 +741,10 @@ STD_TEST_SUITE(ChatUi) {
     const cx::Point collapsedToggle =
         view->reasoningToggle()->windowBounds().center();
 
+    cx::Damage stale;
+
+    harness.root.takeDamage(stale);
+
     // Expanding is the case that used to jump to the end of the block: the
     // offset and the header on screen must stay where the reader left them.
     harness.click(view->reasoningToggle());
@@ -750,6 +754,16 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(list->scrollOffset().y == collapsedOffset.y);
     STD_INSIST(view->reasoningToggle()->windowBounds().center().y ==
                collapsedToggle.y);
+
+    // The frame after the expansion must damage the whole transcript viewport,
+    // not just the header, or the presenter leaves stale pixels until the
+    // pointer moves.
+    const cx::Damage damage = harness.root.damage();
+    const cx::Rect viewport = list->windowBounds();
+
+    STD_INSIST(!damage.empty());
+    STD_INSIST(damage.bounds().h >= viewport.h - 1.0f);
+    STD_INSIST(damage.bounds().w >= viewport.w - 1.0f);
   }
 
   STD_TEST(WheelUpUnsticksTheTranscript) {
