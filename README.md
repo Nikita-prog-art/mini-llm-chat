@@ -30,10 +30,11 @@ and a round send button.
   supported subset stays visible as its source text. While tokens stream, the
   answer stays plain text.
 * **Text selection and copy**: drag with the left button across the transcript
-  (including rendered Markdown and TeX) to select, `Ctrl+A` to select the whole
-  visible transcript, `Ctrl+C` to copy and `Esc` to clear. Copy takes the
-  visible text; a selected TeX formula copies its raw `$...$` / `$$...$$`
-  source.
+  (including rendered Markdown and TeX) to select, double-click a word to select
+  it (a TeX formula is selected whole), `Ctrl+A` to select the whole visible
+  transcript, `Ctrl+C` to copy and `Esc` to clear. Right-clicking the transcript
+  opens a menu with Copy, Select all and Clear selection. Copy takes the visible
+  text; a selected TeX formula copies its raw `$...$` / `$$...$$` source.
 * **Several conversations** in the sidebar, sorted newest-first by the last
   message activity (a new message or a freshly created chat moves to the top):
   new, select, delete, auto-title from the first user message, rename in the
@@ -116,8 +117,9 @@ chat [--headless] [--demo] [--shot=FILE.bmp] [--state=FILE.json]
 copy, cut and paste, arrows/`Home`/`End` move the caret (Up/Down keep the column
 across wrapped lines), `Esc` leaves the input. In the transcript, drag with the
 left button to select across messages (raw thoughts, plain text, rendered
-Markdown and TeX), `Ctrl+A` selects the visible transcript, `Ctrl+C` copies and
-`Esc` clears the selection. The wheel scrolls the transcript and the sidebar;
+Markdown and TeX), double-click a word to select it, `Ctrl+A` selects the
+visible transcript, `Ctrl+C` copies and `Esc` clears the selection; right-click
+opens the transcript context menu (Copy, Select all, Clear selection). The wheel scrolls the transcript and the sidebar;
 the transcript sticks to the bottom while a response streams unless you scroll
 up.
 
@@ -259,11 +261,11 @@ and message body need them:
   `blockLineAt` / `blockOffsetAtX` for caret math.
 * [`mol/bricks/paragraph.h`](third_party/cxmol/mol/bricks/paragraph.h) — a
   wrapped, variable-height read-only text brick with `Text`, `Muted`, `Align`
-  and a layout memoized by width and text length; selection offsets, hit-testing
-  and highlight painting.
+  and a layout memoized by width and text length; selection offsets, hit-testing,
+  word ranges and highlight painting.
 * [`mol/text/selection.h`](third_party/cxmol/mol/text/selection.h) — shared
   selectable-run geometry for read-only widgets: flat-text offsets, hit-testing,
-  copying and highlight painting, with atomic runs for formulas.
+  word ranges, copying and highlight painting, with atomic runs for formulas.
 * [`mol/bricks/text_area.h`](third_party/cxmol/mol/bricks/text_area.h) — the
   multi-line editor: 4 KiB fixed buffer, caret/selection, clipboard, visual
   Up/Down/Home/End, click-to-caret, internal scroll, `Rows`/`MaxHeight`, IME

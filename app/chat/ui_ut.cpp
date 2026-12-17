@@ -910,4 +910,102 @@ STD_TEST_SUITE(ChatUi) {
         StringView(u8"Title\nbold and code\nInline $E=mc^2$ formula.\n"
                    u8"$$\\frac{1}{2}$$\nline one\nline two"));
   }
+
+  STD_TEST(DoubleClickSelectsWordAndContextMenuCopies) {
+    Harness harness;
+    cx::clipboard().install(nullptr, nullptr, nullptr);
+    cx::clipboard().set(cx::StringView());
+
+    harness.store.addMessage(0, chat::Role::User,
+                             StringView(u8"alpha beta gamma"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *view = static_cast<chatui::MessageView *>(list->child(0));
+    cx::Paragraph *text = view->textView();
+
+    STD_INSIST(text != nullptr);
+
+    const cx::Rect box = text->windowBounds();
+    // "beta" starts after "alpha " (6 stub glyphs of 8 px).
+    const cx::Point wordPoint{box.x + 6.0f * 8.0f + 8.0f, box.y + 5.0f};
+
+    const auto mouse = [&](cx::EventType type, cx::MouseButton button,
+                           cx::Point point) {
+      cx::Event event;
+      event.type = type;
+      event.button = button;
+      event.pos = point;
+      return harness.root.handle(event);
+    };
+
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     wordPoint));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left, wordPoint);
+    STD_INSIST(!list->hasSelection());
+
+    // The second press within the double-click window selects the word.
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     wordPoint));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left, wordPoint);
+    STD_INSIST(list->hasSelection());
+
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"beta"));
+
+    // Right-click opens the context menu over the transcript.
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right,
+                     wordPoint));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Right, wordPoint);
+
+    chatui::ContextMenu *menu = harness.ui->contextMenu();
+
+    STD_INSIST(menu != nullptr);
+    STD_INSIST(menu->isOpen());
+
+    cx::clipboard().set(StringView());
+
+    const cx::Rect copyItem = menu->itemBounds(0);
+    STD_INSIST(copyItem.w > 0.0f);
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     copyItem.center()));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left, copyItem.center());
+
+    STD_INSIST(!menu->isOpen());
+    STD_INSIST(cx::clipboard().text() == StringView(u8"beta"));
+    STD_INSIST(list->hasSelection());
+
+    // The menu also works without a selection: Select all and Clear remain.
+    harness.key(cx::Key::Escape);
+    STD_INSIST(!list->hasSelection());
+
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right,
+                     wordPoint));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Right, wordPoint);
+    STD_INSIST(menu->isOpen());
+
+    const cx::Rect selectAllItem = menu->itemBounds(1);
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     selectAllItem.center()));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left,
+          selectAllItem.center());
+    STD_INSIST(!menu->isOpen());
+    STD_INSIST(list->hasSelection());
+
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"alpha beta gamma"));
+
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right,
+                     wordPoint));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Right, wordPoint);
+    STD_INSIST(menu->isOpen());
+
+    const cx::Rect clearItem = menu->itemBounds(2);
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     clearItem.center()));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left, clearItem.center());
+    STD_INSIST(!menu->isOpen());
+    STD_INSIST(!list->hasSelection());
+  }
 }

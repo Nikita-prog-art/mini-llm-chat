@@ -69,6 +69,10 @@ inline constexpr cx::f32 composerMaxWidth = 776.0f;
 inline constexpr cx::f32 sendButtonSize = 34.0f;
 inline constexpr cx::f32 rowButtonHeight = 40.0f;
 inline constexpr cx::f32 deleteButtonWidth = 28.0f;
+inline constexpr cx::f32 contextMenuWidth = 190.0f;
+inline constexpr cx::f32 contextMenuPadding = 6.0f;
+inline constexpr cx::f32 contextMenuItemHeight = 30.0f;
+inline constexpr u32 contextMenuItemCount = 3;
 
 // Commands the views can run. The controller implements this; a view never
 // includes the controller, which keeps the tree unit-testable.
@@ -389,6 +393,7 @@ struct SelectableTextTarget {
 
   u32 length() const;
   u32 hit(cx::Point windowPoint) const;
+  void wordRangeAt(cx::Point windowPoint, u32 &start, u32 &end) const;
   bool hasSelection() const;
   void setSelection(u32 start, u32 end) const;
   void clearSelection() const;
@@ -419,6 +424,12 @@ public:
   bool hasSelection() const noexcept;
   bool selectionDragging() const noexcept;
 
+  // Used by the context menu and tests; the keyboard shortcuts call the same
+  // operations.
+  void copySelection();
+  void selectAllText();
+  bool clearSelection();
+
   // Mouse moves/ups are forwarded from ChatRoot when a drag leaves the
   // transcript viewport, so releasing outside still ends the selection.
   bool handleSelectionDrag(cx::Event const &event);
@@ -441,9 +452,6 @@ private:
   bool hasSelectionState() const noexcept;
 
   void applySelection();
-  bool clearSelection();
-  void copySelection();
-  void selectAllText();
 
   cx::ViewRoot *root_ = nullptr;
   MessageView *live_ = nullptr;
@@ -453,6 +461,45 @@ private:
   u32 selectionAnchorOffset_ = 0;
   u32 selectionFocusOffset_ = 0;
   bool selecting_ = false;
+  bool lastClickValid_ = false;
+  cx::View *lastClickView_ = nullptr;
+  cx::Point lastClickPoint_{};
+  u64 lastClickUs_ = 0;
+};
+
+// A right-click menu over the transcript. While open it is a full-window
+// overlay that catches every mouse event (so a click outside dismisses it
+// without activating the pane behind), paints only its small box and restores
+// focus to the transcript when it closes.
+class ContextMenu : public cx::View {
+public:
+  ContextMenu() noexcept;
+  ~ContextMenu() override;
+
+  void open(cx::Point anchor, MessageList *list);
+  void close();
+  bool isOpen() const noexcept;
+
+  cx::Rect itemBounds(u32 index) const;
+
+  cx::View *hitTest(cx::Point point) override;
+  cx::Cursor cursor() const override;
+  bool onEvent(cx::Event const &event) override;
+  bool onKeyDown(cx::Event const &event) override;
+
+protected:
+  void paint(cx::DrawList &out) const override;
+
+private:
+  cx::Rect box() const;
+  int itemAt(cx::Point point) const;
+  bool itemEnabled(u32 index) const;
+  void activate(u32 index);
+
+  MessageList *list_ = nullptr;
+  cx::Point anchor_{};
+  int hover_ = -1;
+  bool open_ = false;
 };
 
 class SettingsPane : public cx::View {
@@ -502,6 +549,7 @@ public:
   cx::TextArea *input() const noexcept;
   cx::Button *sendButton() const noexcept;
   SettingsPane *settings() const noexcept;
+  bool settingsVisible() const noexcept;
 
   // Updates the header and toggles settings/transcript.
   void sync(chat::ChatStore &store, bool settingsVisible);
@@ -559,6 +607,7 @@ public:
 
   Sidebar *sidebar() const noexcept;
   MainPane *main() const noexcept;
+  ContextMenu *contextMenu() const noexcept;
 
   void paint(cx::DrawList &out) const override;
   bool onEvent(cx::Event const &event) override;
@@ -570,5 +619,6 @@ protected:
 private:
   Sidebar *sidebar_ = nullptr;
   MainPane *main_ = nullptr;
+  ContextMenu *menu_ = nullptr;
 };
 } // namespace chatui
