@@ -1192,8 +1192,21 @@ STD_TEST_SUITE(ChatUi) {
                      wordPoint));
     STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
                      leftPoint));
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"alpha beta"));
+
+    // Moving back inside the word must not cut the word's base selection.
+    STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                     wordPoint));
+    cx::clipboard().set(cx::StringView());
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"beta"));
+
+    STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                     leftPoint));
     mouse(cx::EventType::MouseUp, cx::MouseButton::Left, leftPoint);
 
+    cx::clipboard().set(cx::StringView());
     harness.key(cx::Key::C, cx::Mods::Ctrl);
     STD_INSIST(cx::clipboard().text() == StringView(u8"alpha beta"));
 
@@ -1227,6 +1240,20 @@ STD_TEST_SUITE(ChatUi) {
     }
     STD_INSIST(secondMouse(cx::EventType::MouseDown, cx::MouseButton::Left,
                            secondLine));
+    STD_INSIST(secondMouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                           firstLineStart));
+    cx::clipboard().set(cx::StringView());
+    second.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() ==
+               StringView(u8"alpha beta\ngamma delta"));
+
+    // Back inside the base paragraph, the whole paragraph stays selected.
+    STD_INSIST(secondMouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                           secondLine));
+    cx::clipboard().set(cx::StringView());
+    second.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"gamma delta"));
+
     STD_INSIST(secondMouse(cx::EventType::MouseMove, cx::MouseButton::Left,
                            firstLineStart));
     secondMouse(cx::EventType::MouseUp, cx::MouseButton::Left, firstLineStart);

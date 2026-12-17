@@ -471,8 +471,8 @@ private:
   u64 lastClickUs_ = 0;
   u32 clickCount_ = 1;
   // A double/triple click selects a word/paragraph on press; until the button
-  // is released, moving the pointer extends that base range.
-  bool rangeDragPending_ = false;
+  // is released, moving the pointer extends that base range without ever
+  // cutting it.
   cx::View *baseAnchorView_ = nullptr;
   u32 baseAnchorOffset_ = 0;
   cx::View *baseFocusView_ = nullptr;

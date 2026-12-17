@@ -1221,7 +1221,6 @@ void MessageList::clearChildren() {
   lastClickValid_ = false;
   lastClickView_ = nullptr;
   clickCount_ = 1;
-  rangeDragPending_ = false;
   baseAnchorView_ = nullptr;
   baseFocusView_ = nullptr;
 }
@@ -1395,7 +1394,6 @@ void MessageList::applySelection() {
     selectionAnchorOffset_ = 0;
     selectionFocusOffset_ = 0;
     selecting_ = false;
-    rangeDragPending_ = false;
     baseAnchorView_ = nullptr;
     baseFocusView_ = nullptr;
     return;
@@ -1472,7 +1470,6 @@ bool MessageList::clearSelection() {
   selectionAnchorOffset_ = 0;
   selectionFocusOffset_ = 0;
   selecting_ = false;
-  rangeDragPending_ = false;
   baseAnchorView_ = nullptr;
   baseFocusView_ = nullptr;
   return had;
@@ -1530,9 +1527,8 @@ bool MessageList::selectionMouseDown(cx::Event const &event) {
       selectionAnchorOffset_ = start;
       selectionFocusOffset_ = end;
       selecting_ = true;
-      // Keep the base range: the first MouseMove after this press extends it
-      // from the nearer edge instead of collapsing it to the pointer.
-      rangeDragPending_ = true;
+      // Keep the base range: every MouseMove during this press unions it with
+      // the pointer instead of letting the drag cut the selected word/block.
       baseAnchorView_ = selectionAnchorView_;
       baseAnchorOffset_ = start;
       baseFocusView_ = selectionFocusView_;
@@ -1544,7 +1540,6 @@ bool MessageList::selectionMouseDown(cx::Event const &event) {
       selectionAnchorOffset_ = targets[i].hit(event.pos);
       selectionFocusOffset_ = selectionAnchorOffset_;
       selecting_ = true;
-      rangeDragPending_ = false;
       baseAnchorView_ = nullptr;
       baseFocusView_ = nullptr;
     }
@@ -1559,7 +1554,6 @@ bool MessageList::selectionMouseDown(cx::Event const &event) {
   lastClickValid_ = false;
   lastClickView_ = nullptr;
   clickCount_ = 1;
-  rangeDragPending_ = false;
   baseAnchorView_ = nullptr;
   baseFocusView_ = nullptr;
 
@@ -1718,8 +1712,7 @@ bool MessageList::selectionMouseMove(cx::Event const &event) {
     return false;
   }
 
-  if (rangeDragPending_) {
-    rangeDragPending_ = false;
+  if (baseAnchorView_ != nullptr) {
     extendSelectionFromBase(event.pos);
     return true;
   }
@@ -1735,7 +1728,6 @@ bool MessageList::selectionMouseUp(cx::Event const &event) {
   if (event.button == cx::MouseButton::Left && baseAnchorView_ == nullptr) {
     (void)updateSelectionFocus(event.pos);
   }
-  rangeDragPending_ = false;
   baseAnchorView_ = nullptr;
   baseFocusView_ = nullptr;
   selecting_ = false;
