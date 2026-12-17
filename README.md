@@ -231,7 +231,8 @@ The tree is deliberately hand-written instead of generated from a
 `.view.tree`: the sidebar and the transcript are dynamic (one row per chat, one
 bubble per message, rebuilt when the store's structural revision changes), and
 the transcript is a custom `Scroll` subclass that stacks variable-height
-wrapped bubbles and pins itself to the bottom.
+wrapped bubbles and uses `Scroll`'s sticky-bottom mode to follow streaming
+answers until the reader scrolls up.
 
 ### Toolkit additions (upstreamed to cxmol)
 
@@ -251,9 +252,23 @@ and message body need them:
   multi-line editor: 4 KiB fixed buffer, caret/selection, clipboard, visual
   Up/Down/Home/End, click-to-caret, internal scroll, `Rows`/`MaxHeight`, IME
   composition commit, `Enter` → `Submit`.
+* [`mol/text/tex.h`](third_party/cxmol/mol/text/tex.h) — the TeX math typesetter:
+  `cx::tex::layout(formula, baseSize, display)` returns positioned text/rule
+  primitives (or `ok=false` so the caller keeps the source): fractions, roots,
+  scripts, Greek letters, operators, sums/integrals with limits, matrices and
+  aligned rows.
+* [`mol/bricks/markdown.h`](third_party/cxmol/mol/bricks/markdown.h) — the
+  `MarkdownView` brick plus its parser/layout: headings, bold/italic, inline
+  and fenced code, lists, quotes, rules, styled links, inline `$...$` and
+  display `$$...$$` TeX; colors come from the installed `Theme` (`link`,
+  `divider`, `surface`, `text`, `muted`).
+* [`mol/bricks/scroll.h`](third_party/cxmol/mol/bricks/scroll.h) — `Scroll`
+  gained an opt-in sticky-bottom mode (`setStickToBottom` / `scrollToBottom`):
+  it follows growing content until the reader scrolls away and re-arms near the
+  bottom. A subclass overrides `arrangeChildren` to keep the pin around a
+  custom column layout.
 
-They live in cxmol master (bricks in `0bc04e7`, plus a `HeadlessHost::wait`
-sleep fix in `73e2afb`) and are built by this project from the submodule;
+They live in cxmol master and are built by this project from the submodule;
 `third_party/cxmol` is pinned at the newer commit.
 
 ## Design notes and current limits
@@ -273,8 +288,11 @@ sleep fix in `73e2afb`) and are built by this project from the submodule;
   (bidi included), but the editor's hit test and Up/Down target use the width of
   the logical prefix, which is exact for the LTR case and an approximation for
   mixed-direction paragraphs.
-* **Plain text, no Markdown rendering**; reasoning is shown inline (muted), there
-  is no collapse toggle yet, and messages cannot be edited or regenerated.
+* **Rendered answers are not interactive yet**: Markdown links are styled and
+  underlined but clicking one does not open a browser; reasoning is shown
+  inline (muted), there is no collapse toggle yet, and messages cannot be edited
+  or regenerated. While a response streams, its text (and the thought block)
+  stays raw; Markdown+TeX is rendered once generation finishes.
 * Switching chats or clearing while a response streams stops that response.
 
 ## Acknowledgements

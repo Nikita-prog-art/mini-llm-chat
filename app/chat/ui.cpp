@@ -18,6 +18,8 @@ void installChatTheme() {
   theme.muted = palette::tertiary;
   theme.accent = palette::accent;
   theme.focusRing = palette::brandText;
+  theme.link = palette::brandText;
+  theme.divider = palette::ruleLine;
   theme.selection = cx::rgba(86, 134, 254, 70);
   theme.radius = 12.0f;
   theme.padding = 16.0f;
@@ -27,23 +29,6 @@ void installChatTheme() {
   cx::setBricksTheme(theme);
 }
 
-chatmd::Colors markdownPalette() {
-  chatmd::Colors colors{};
-
-  colors.text = palette::text;
-  colors.muted = palette::tertiary;
-  colors.link = palette::brandText;
-  colors.codeBackground = palette::surface;
-  colors.codeText = palette::secondary;
-  colors.rule = palette::ruleLine;
-  colors.heading = palette::text;
-  colors.quoteBar = palette::divider;
-  colors.quoteText = palette::secondary;
-  colors.inlineCodeBackground = palette::elevated;
-  colors.inlineCodeText = palette::secondary;
-
-  return colors;
-}
 
 namespace {
 cx::f32 lineHeight() {
@@ -801,7 +786,7 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
 
   text_ = root.make<cx::Paragraph>();
   reasoning_ = root.make<cx::Paragraph>();
-  markdownView_ = root.make<MarkdownView>();
+  markdownView_ = root.make<cx::MarkdownView>();
   thought_ = root.make<CaptionLabel>(13.0f);
 
   thought_->setText(cx::StringView(u8"Thought"));
@@ -836,9 +821,9 @@ void MessageView::refresh() {
 
   if (useRich) {
     text_->setText(stl::StringView{});
-    markdownView_->setMarkdown(stl::StringView(message_->text));
+    markdownView_->setText(stl::StringView(message_->text));
   } else {
-    markdownView_->clear();
+    markdownView_->setText(stl::StringView{});
     text_->setText(empty ? stl::StringView(u8"\xE2\x80\xA6")
                          : stl::StringView(message_->text));
   }
@@ -1064,7 +1049,7 @@ void MessageList::sync(chat::ChatStore &store) {
     }
   }
 
-  stickToBottom_ = true;
+  setStickToBottom(true);
   invalidate();
 }
 
@@ -1088,13 +1073,6 @@ void MessageList::setStreaming(bool streaming) {
   if (!streaming_ && live_ != nullptr) {
     live_->setMarkdown(true);
   }
-}
-
-void MessageList::scrollToBottom() {
-  const cx::Point limit = maxScroll();
-
-  scrollBy(0.0f, limit.y - scrollOffset().y);
-  stickToBottom_ = true;
 }
 
 namespace {
@@ -1151,11 +1129,7 @@ cx::Size MessageList::measureContent(cx::Constraints constraints) const {
                        cx::Constraints{width, constraints.maxHeight});
 }
 
-void MessageList::arrangeContent(cx::Rect content) {
-  // Limit of the previous frame, before this pass re-arranges (and therefore
-  // grows) the children: comparing the offset against the *new* extent would
-  // read as "the reader scrolled away" on every streaming update.
-  const cx::Point previousLimit = maxScroll();
+void MessageList::arrangeChildren(cx::Rect content) {
   const cx::Rect column = columnOf(content);
 
   f32 y = content.y + 24.0f;
@@ -1171,25 +1145,7 @@ void MessageList::arrangeContent(cx::Rect content) {
   const f32 total =
       y - content.y + 24.0f - (childCount() > 0 ? messageGap : 0.0f);
 
-  contentHeight_ = total;
-
-  // A wheel-up before this arrange moved the offset off the old bottom: honour
-  // the reader's position instead of yanking them back while tokens stream in.
-  if (stickToBottom_ && previousLimit.y - scrollOffset().y > 12.0f) {
-    stickToBottom_ = false;
-  }
-
   setContentSize(cx::Size{content.w, total});
-
-  const cx::Point limit = maxScroll();
-
-  if (limit.y - scrollOffset().y < 2.0f) {
-    stickToBottom_ = true;
-  }
-
-  if (stickToBottom_ && scrollOffset().y < limit.y) {
-    scrollBy(0.0f, limit.y - scrollOffset().y);
-  }
 }
 
 // ---- SettingsPane --------------------------------------------------------

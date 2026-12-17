@@ -11,7 +11,6 @@
 // store's structural revision changes and refreshes only the live message while
 // a response streams.
 
-#include <app/chat/md_view.h>
 #include <app/chat/store.h>
 
 #include <mol/bricks/bricks.h>
@@ -329,7 +328,7 @@ private:
   chat::Message *message_ = nullptr;
   cx::Paragraph *text_ = nullptr;
   cx::Paragraph *reasoning_ = nullptr;
-  MarkdownView *markdownView_ = nullptr;
+  cx::MarkdownView *markdownView_ = nullptr;
   CaptionLabel *thought_ = nullptr;
   bool user_ = false;
   bool hasReasoning_ = false;
@@ -363,11 +362,9 @@ public:
   // it is re-rendered as markdown/TeX.
   void setStreaming(bool streaming);
 
-  void scrollToBottom();
-
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
-  void arrangeContent(cx::Rect content) override;
+  void arrangeChildren(cx::Rect content) override;
   void paint(cx::DrawList &out) const override;
 
 private:
@@ -376,8 +373,6 @@ private:
   cx::ViewRoot *root_ = nullptr;
   MessageView *live_ = nullptr;
   bool streaming_ = false;
-  bool stickToBottom_ = true;
-  cx::f32 contentHeight_ = 0.0f;
 };
 
 class SettingsPane : public cx::View {
