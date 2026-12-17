@@ -27,6 +27,24 @@ void installChatTheme() {
   cx::setBricksTheme(theme);
 }
 
+chatmd::Colors markdownPalette() {
+  chatmd::Colors colors{};
+
+  colors.text = palette::text;
+  colors.muted = palette::tertiary;
+  colors.link = palette::brandText;
+  colors.codeBackground = palette::surface;
+  colors.codeText = palette::secondary;
+  colors.rule = palette::ruleLine;
+  colors.heading = palette::text;
+  colors.quoteBar = palette::divider;
+  colors.quoteText = palette::secondary;
+  colors.inlineCodeBackground = palette::elevated;
+  colors.inlineCodeText = palette::secondary;
+
+  return colors;
+}
+
 namespace {
 cx::f32 lineHeight() {
   return cx::bricksTextBackend()
@@ -783,6 +801,7 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
 
   text_ = root.make<cx::Paragraph>();
   reasoning_ = root.make<cx::Paragraph>();
+  markdownView_ = root.make<MarkdownView>();
   thought_ = root.make<CaptionLabel>(13.0f);
 
   thought_->setText(cx::StringView(u8"Thought"));
@@ -796,6 +815,7 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   addChild(thought_);
   addChild(reasoning_);
   addChild(text_);
+  addChild(markdownView_);
 
   refresh();
 }
@@ -803,22 +823,34 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
 chat::Message *MessageView::message() const noexcept { return message_; }
 
 void MessageView::refresh() {
-  if (message_ == nullptr || text_ == nullptr || reasoning_ == nullptr) {
+  if (message_ == nullptr || text_ == nullptr || reasoning_ == nullptr ||
+      markdownView_ == nullptr) {
     return;
   }
 
   const bool empty = message_->text.empty() && message_->reasoning.empty();
-  stl::StringView shown = stl::StringView(message_->text);
+  const bool useRich =
+      markdown_ && !user_ && !system_ && !message_->text.empty();
 
-  if (empty) {
-    // A request that has not produced a token yet (or was stopped immediately)
-    // keeps the message visible with a placeholder instead of nothing.
-    shown = stl::StringView(u8"\xE2\x80\xA6");
+  rich_ = useRich;
+
+  if (useRich) {
+    text_->setText(stl::StringView{});
+    markdownView_->setMarkdown(stl::StringView(message_->text));
+  } else {
+    markdownView_->clear();
+    text_->setText(empty ? stl::StringView(u8"\xE2\x80\xA6")
+                         : stl::StringView(message_->text));
   }
 
-  text_->setText(shown);
   reasoning_->setText(stl::StringView(message_->reasoning));
   hasReasoning_ = !message_->reasoning.empty() && !user_;
+  invalidate();
+}
+
+void MessageView::setMarkdown(bool markdown) {
+  markdown_ = markdown;
+  refresh();
 }
 
 cx::f32 MessageView::bubbleWidthFor(f32 width) const {
@@ -869,7 +901,11 @@ cx::Size MessageView::measureContent(cx::Constraints constraints) const {
         12.0f;
   }
 
-  height += measureHeight(text_, width > 1.0f ? width : 1.0f);
+  cx::View *answer =
+      rich_ ? static_cast<cx::View *>(markdownView_)
+            : static_cast<cx::View *>(text_);
+
+  height += measureHeight(answer, width > 1.0f ? width : 1.0f);
 
   return cx::clampSize(cx::Size{width, height}, constraints);
 }
@@ -879,6 +915,8 @@ void MessageView::arrangeContent(cx::Rect content) {
       thought_ == nullptr) {
     return;
   }
+
+  origin_ = cx::Point{content.x, content.y};
 
   if (user_) {
     const f32 bubbleWidth = bubbleWidthFor(content.w);
@@ -895,6 +933,7 @@ void MessageView::arrangeContent(cx::Rect content) {
     text_->arrange(inner);
     thought_->arrange(cx::Rect{});
     reasoning_->arrange(cx::Rect{});
+    markdownView_->arrange(cx::Rect{});
 
     return;
   }
@@ -922,10 +961,17 @@ void MessageView::arrangeContent(cx::Rect content) {
     reasoning_->arrange(cx::Rect{});
   }
 
-  const f32 textHeight =
-      measureHeight(text_, content.w > 1.0f ? content.w : 1.0f);
+  cx::View *answer =
+      rich_ ? static_cast<cx::View *>(markdownView_)
+            : static_cast<cx::View *>(text_);
+  cx::View *plain =
+      rich_ ? static_cast<cx::View *>(text_)
+            : static_cast<cx::View *>(markdownView_);
+  const f32 answerHeight =
+      measureHeight(answer, content.w > 1.0f ? content.w : 1.0f);
 
-  text_->arrange(cx::Rect{content.x, y, content.w, textHeight});
+  answer->arrange(cx::Rect{content.x, y, content.w, answerHeight});
+  plain->arrange(cx::Rect{});
 }
 
 void MessageView::paint(cx::DrawList &out) const {
@@ -933,8 +979,16 @@ void MessageView::paint(cx::DrawList &out) const {
     return;
   }
 
+  // The stored rectangles are in arranged coordinates; inside a scrolled list
+  // bounds() is translated by the scroll offset, so shift them the same way or
+  // the bubble/rule stay behind while their text scrolls.
+  const cx::Rect own = bounds();
+  const f32 dx = own.x - origin_.x;
+  const f32 dy = own.y - origin_.y;
+
   if (user_) {
-    out.round(bubble_, 20.0f, palette::bubble);
+    out.round(cx::Rect{bubble_.x + dx, bubble_.y + dy, bubble_.w, bubble_.h},
+              20.0f, palette::bubble);
 
     return;
   }
@@ -942,12 +996,15 @@ void MessageView::paint(cx::DrawList &out) const {
   if (hasReasoning_) {
     // A small brand mark next to the title and the vertical rule that sets the
     // muted reasoning apart from the answer, like the demo's "Thought" block.
-    out.round(cx::Rect{thoughtRect_.x + 2.0f,
-                       thoughtRect_.y + (thoughtRect_.h - 8.0f) * 0.5f, 8.0f,
-                       8.0f},
+    const cx::Rect thought{thoughtRect_.x + dx, thoughtRect_.y + dy,
+                           thoughtRect_.w, thoughtRect_.h};
+    const cx::Rect reasoning{reasoningRect_.x + dx, reasoningRect_.y + dy,
+                             reasoningRect_.w, reasoningRect_.h};
+
+    out.round(cx::Rect{thought.x + 2.0f, thought.y + (thought.h - 8.0f) * 0.5f,
+                       8.0f, 8.0f},
               4.0f, palette::brandText);
-    out.rect(cx::Rect{reasoningRect_.x - 11.0f, reasoningRect_.y, 1.0f,
-                      reasoningRect_.h},
+    out.rect(cx::Rect{reasoning.x - 11.0f, reasoning.y, 1.0f, reasoning.h},
              palette::ruleLine);
   }
 }
@@ -990,10 +1047,19 @@ void MessageList::sync(chat::ChatStore &store) {
     auto *bubble = root_->make<MessageView>();
 
     bubble->build(*root_, message);
-    addChild(bubble);
+
+    const bool isLive =
+        message->role == chat::Role::Assistant &&
+        i + 1 == conversation->messages.length();
 
     if (message->role == chat::Role::Assistant &&
-        i + 1 == conversation->messages.length()) {
+        !(streaming_ && isLive)) {
+      bubble->setMarkdown(true);
+    }
+
+    addChild(bubble);
+
+    if (isLive) {
       live_ = bubble;
     }
   }
@@ -1014,6 +1080,14 @@ void MessageList::updateLive(stl::StringView text, stl::StringView reasoning) {
   (void)reasoning;
 
   live_->refresh();
+}
+
+void MessageList::setStreaming(bool streaming) {
+  streaming_ = streaming;
+
+  if (!streaming_ && live_ != nullptr) {
+    live_->setMarkdown(true);
+  }
 }
 
 void MessageList::scrollToBottom() {
@@ -1379,6 +1453,9 @@ void MainPane::setStatus(stl::StringView text, bool error) {
 void MainPane::setStreaming(bool streaming) {
   streaming_ = streaming;
 
+  if (messages_ != nullptr) {
+    messages_->setStreaming(streaming);
+  }
   if (send_ != nullptr) {
     send_->setLabel(streaming ? cx::StringView(u8"Stop")
                               : cx::StringView(u8"Send"));

@@ -88,6 +88,11 @@ FontPaths resolve() noexcept {
   appendEnv(paths.primary, "CX_DWRITE_FONT");
   appendEnv(paths.symbol, "CX_SYMBOL_FONT");
   appendEnv(paths.emoji, "CX_DWRITE_EMOJI_FONT");
+  appendEnv(paths.bold, "CX_DWRITE_BOLD_FONT");
+  appendEnv(paths.italic, "CX_DWRITE_ITALIC_FONT");
+  appendEnv(paths.boldItalic, "CX_DWRITE_BOLD_ITALIC_FONT");
+  appendEnv(paths.mono, "CX_DWRITE_MONO_FONT");
+  appendEnv(paths.math, "CX_DWRITE_MATH_FONT");
 
   if (paths.primary.empty()) {
     appendSystemFont(paths.primary, "segoeui.ttf");
@@ -98,10 +103,30 @@ FontPaths resolve() noexcept {
   if (paths.emoji.empty()) {
     appendSystemFont(paths.emoji, "seguiemj.ttf");
   }
+  if (paths.bold.empty()) {
+    appendSystemFont(paths.bold, "segoeuib.ttf");
+  }
+  if (paths.italic.empty()) {
+    appendSystemFont(paths.italic, "segoeuii.ttf");
+  }
+  if (paths.boldItalic.empty()) {
+    appendSystemFont(paths.boldItalic, "segoeuiz.ttf");
+  }
+  if (paths.mono.empty()) {
+    appendSystemFont(paths.mono, "consola.ttf");
+  }
+  if (paths.math.empty()) {
+    appendSystemFont(paths.math, "cambria.ttc");
+  }
 #else
   appendEnv(paths.primary, "CX_FONT_PATH");
   appendEnv(paths.symbol, "CX_SYMBOL_FONT_PATH");
   appendEnv(paths.emoji, "CX_EMOJI_FONT_PATH");
+  appendEnv(paths.bold, "CX_BOLD_FONT_PATH");
+  appendEnv(paths.italic, "CX_ITALIC_FONT_PATH");
+  appendEnv(paths.boldItalic, "CX_BOLD_ITALIC_FONT_PATH");
+  appendEnv(paths.mono, "CX_MONO_FONT_PATH");
+  appendEnv(paths.math, "CX_MATH_FONT_PATH");
 
   if (paths.primary.empty()) {
     appendFcMatch(paths.primary, "sans");
@@ -112,6 +137,21 @@ FontPaths resolve() noexcept {
   if (paths.emoji.empty()) {
     appendFcMatch(paths.emoji, "emoji");
   }
+  if (paths.bold.empty()) {
+    appendFcMatch(paths.bold, "sans:bold");
+  }
+  if (paths.italic.empty()) {
+    appendFcMatch(paths.italic, "sans:italic");
+  }
+  if (paths.boldItalic.empty()) {
+    appendFcMatch(paths.boldItalic, "sans:bold:italic");
+  }
+  if (paths.mono.empty()) {
+    appendFcMatch(paths.mono, "monospace");
+  }
+  if (paths.math.empty()) {
+    appendFcMatch(paths.math, "math");
+  }
 #endif
 
   // A lookup can land on an already chosen face when the system lacks the
@@ -121,13 +161,36 @@ FontPaths resolve() noexcept {
            memcmp(a.data(), b.data(), a.used()) == 0;
   };
 
-  if (paths.hasEmoji() && sameFace(paths.emoji, paths.primary)) {
-    paths.emoji.reset();
-  }
-  if (paths.hasSymbol() &&
-      (sameFace(paths.symbol, paths.primary) ||
-       (paths.hasEmoji() && sameFace(paths.symbol, paths.emoji)))) {
-    paths.symbol.reset();
+  const auto duplicatesEarlier = [&sameFace](stl::Buffer const &candidate,
+                                             stl::Buffer const *const *earlier,
+                                             size_t earlierCount) {
+    if (candidate.empty()) {
+      return false;
+    }
+
+    for (size_t i = 0; i < earlierCount; ++i) {
+      if (sameFace(candidate, *earlier[i])) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  stl::Buffer *all[] = {&paths.primary, &paths.symbol, &paths.emoji,
+                        &paths.bold,    &paths.italic, &paths.boldItalic,
+                        &paths.mono,    &paths.math};
+
+  for (size_t i = 1; i < sizeof(all) / sizeof(all[0]); ++i) {
+    stl::Buffer const *earlier[8];
+
+    for (size_t j = 0; j < i; ++j) {
+      earlier[j] = all[j];
+    }
+
+    if (duplicatesEarlier(*all[i], earlier, i)) {
+      all[i]->reset();
+    }
   }
 
   return paths;

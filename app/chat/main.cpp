@@ -560,20 +560,33 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
   chatui::installChatTheme();
 
   // No font file ships with the app: the typography comes from the system. A
-  // single face cannot cover both the UI (Latin, Cyrillic) and color emoji, so
-  // the app builds a chain: the system UI face first, the system emoji face as
-  // the fallback for code points the UI face has no glyph for.
+  // single face cannot cover the UI (Latin, Cyrillic), symbols, color emoji,
+  // bold/italic/monospace text and math, so the app builds a chain of the
+  // system faces it found and lets each text style pick the right one.
   const chatfonts::FontPaths fonts = chatfonts::resolve();
 
   // Which backend serves a face is the toolkit's decision (DirectWrite on
   // Windows, fontconfig/SDL_ttf elsewhere), so the app names a face and gets a
-  // backend: Segoe UI + Segoe UI Symbol + Segoe UI Emoji on Windows, fontconfig's
-  // "sans" + a symbol face + "emoji" on Linux.
+  // backend: Segoe UI + Segoe UI Symbol + Segoe UI Emoji + Segoe UI variants +
+  // Consolas + Cambria Math on Windows, fontconfig's matches on Linux.
   cx::TextBackend *uiFace = cx::createTextBackend(pool, fonts.primaryPath());
   cx::TextBackend *symbolFace =
       fonts.hasSymbol() ? cx::createTextBackend(pool, fonts.symbolPath())
                         : nullptr;
   cx::TextBackend *emojiFace = cx::createTextBackend(pool, fonts.emojiPath());
+  cx::TextBackend *boldFace =
+      fonts.hasBold() ? cx::createTextBackend(pool, fonts.boldPath()) : nullptr;
+  cx::TextBackend *italicFace =
+      fonts.hasItalic() ? cx::createTextBackend(pool, fonts.italicPath())
+                        : nullptr;
+  cx::TextBackend *boldItalicFace =
+      fonts.hasBoldItalic()
+          ? cx::createTextBackend(pool, fonts.boldItalicPath())
+          : nullptr;
+  cx::TextBackend *monoFace =
+      fonts.hasMono() ? cx::createTextBackend(pool, fonts.monoPath()) : nullptr;
+  cx::TextBackend *mathFace =
+      fonts.hasMath() ? cx::createTextBackend(pool, fonts.mathPath()) : nullptr;
 
   cx::FontChain fontChain;
 
@@ -585,6 +598,26 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
   }
   if (emojiFace->valid()) {
     fontChain.add(emojiFace);
+  }
+  if (boldFace != nullptr && boldFace->valid()) {
+    fontChain.add(boldFace, cx::FontChain::FaceStyle{cx::FontFamily::Default,
+                                                     true, false});
+  }
+  if (italicFace != nullptr && italicFace->valid()) {
+    fontChain.add(italicFace, cx::FontChain::FaceStyle{cx::FontFamily::Default,
+                                                       false, true});
+  }
+  if (boldItalicFace != nullptr && boldItalicFace->valid()) {
+    fontChain.add(boldItalicFace,
+                  cx::FontChain::FaceStyle{cx::FontFamily::Default, true, true});
+  }
+  if (monoFace != nullptr && monoFace->valid()) {
+    fontChain.add(monoFace, cx::FontChain::FaceStyle{cx::FontFamily::Mono,
+                                                     false, false});
+  }
+  if (mathFace != nullptr && mathFace->valid()) {
+    fontChain.add(mathFace, cx::FontChain::FaceStyle{cx::FontFamily::Math,
+                                                     false, false});
   }
 
   const stl::StringView why =

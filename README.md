@@ -19,6 +19,14 @@ and a round send button.
 
 * **Streaming answers over SSE**, including the `reasoning_content` deltas of a
   reasoning model (rendered muted above the answer) and the final `finish_reason`.
+* **Markdown and TeX for the answer**: when generation finishes, the model's text
+  (never the thought block) is re-rendered as Markdown — headings, **bold**,
+  *italic*, inline code, fenced code cards, bullet/ordered lists, blockquotes
+  and styled links — with TeX math inside `$...$` / `$$...$$` (and `\(...\)` /
+  `\[...\]`): fractions, roots, scripts, Greek letters, operators, sums and
+  integrals with limits, matrices and aligned rows. A formula outside the
+  supported subset stays visible as its source text. While tokens stream, the
+  answer stays plain text.
 * **Several conversations** in the sidebar: new, select, delete, auto-title from
   the first user message, rename in the settings pane.
 * **Model picker** filled from `GET /v1/models`, with the active model marked in
@@ -126,10 +134,12 @@ nix-shell -p "$nix_clang" --run '
 ./.build-win/app/chat.exe --headless --demo --shot=.tmp/win.bmp
 ```
 
-Fonts come from the system, never from the checkout: the app is a chain of two
-faces (see [Typography](#typography)). On Windows that is Segoe UI plus Segoe UI
-Emoji from `%WINDIR%\Fonts`; `CX_DWRITE_FONT` and `CX_DWRITE_EMOJI_FONT` (Windows
-paths) override them, e.g. to test another face.
+Fonts come from the system, never from the checkout: the app is a chain of
+regular, symbol, emoji, bold/italic, monospace and math faces (see
+[Typography](#typography)). On Windows that is Segoe UI, Segoe UI Symbol, Segoe
+UI Emoji, the Segoe UI bold/italic variants, Consolas and Cambria Math from
+`%WINDIR%\Fonts`; the `CX_DWRITE_*_FONT` variables below override them, e.g. to
+test another face.
 
 ## Typography
 
@@ -137,14 +147,23 @@ No font file ships with the app (the DejaVu copy under `mol/text/sdl_ttf` is the
 cxmol library's own test font, not part of `chat`). The app builds a
 `cx::FontChain` from the system faces:
 
-| Platform | UI face | Emoji face |
+| Face | Windows | Linux |
 | --- | --- | --- |
-| Windows | `%WINDIR%\Fonts\segoeui.ttf` (Segoe UI) | `%WINDIR%\Fonts\seguiemj.ttf` (COLR/CPAL) |
-| Linux | fontconfig `sans` | fontconfig `emoji` (Noto Color Emoji) |
+| UI | `%WINDIR%\Fonts\segoeui.ttf` (Segoe UI) | fontconfig `sans` |
+| Symbol | `seguisym.ttf` (Segoe UI Symbol) | fontconfig charset match (`2191 2699 25a0`) |
+| Emoji | `seguiemj.ttf` (COLR/CPAL) | fontconfig `emoji` (Noto Color Emoji) |
+| Bold | `segoeuib.ttf` | fontconfig `sans:bold` |
+| Italic | `segoeuii.ttf` | fontconfig `sans:italic` |
+| Bold italic | `segoeuiz.ttf` | fontconfig `sans:bold:italic` |
+| Monospace | `consola.ttf` (Consolas) | fontconfig `monospace` |
+| Math | `cambria.ttc` (Cambria Math) | fontconfig `math` |
 
-The chain picks a face per cluster by coverage (`covers()`) and rasterizes each
-face group separately, so a Cyrillic + emoji line costs nothing extra until the
-line actually mixes faces; a run one face covers is a pass-through. Runs with
+The chain picks a face per cluster from the style's family/weight/slant
+preference first, then by coverage (`covers()`), and rasterizes each face group
+separately, so a Cyrillic + emoji line costs nothing extra until the line
+actually mixes faces; a run one face covers is a pass-through. A missing face
+(machine without a math font, a style variant that matches an already chosen
+file) is dropped from the chain and the text falls back to the earlier faces. Runs with
 color glyphs take the premultiplied RGBA path (`rasterizeColor()`): palette
 layers on Windows, FreeType BGRA bitmaps on Linux, both alpha-blended over the
 canvas. A system without an emoji font is not an error, emoji then come out as
@@ -166,7 +185,13 @@ Overrides (first one wins over the platform lookup):
 | Variable | Linux | Windows |
 | --- | --- | --- |
 | UI face | `CX_FONT_PATH` | `CX_DWRITE_FONT` |
+| Symbol face | `CX_SYMBOL_FONT_PATH` | `CX_SYMBOL_FONT` |
 | Emoji face | `CX_EMOJI_FONT_PATH` | `CX_DWRITE_EMOJI_FONT` |
+| Bold face | `CX_BOLD_FONT_PATH` | `CX_DWRITE_BOLD_FONT` |
+| Italic face | `CX_ITALIC_FONT_PATH` | `CX_DWRITE_ITALIC_FONT` |
+| Bold italic face | `CX_BOLD_ITALIC_FONT_PATH` | `CX_DWRITE_BOLD_ITALIC_FONT` |
+| Monospace face | `CX_MONO_FONT_PATH` | `CX_DWRITE_MONO_FONT` |
+| Math face | `CX_MATH_FONT_PATH` | `CX_DWRITE_MATH_FONT` |
 
 ## Tests
 

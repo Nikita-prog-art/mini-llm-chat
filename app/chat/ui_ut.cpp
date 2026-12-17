@@ -454,6 +454,175 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(offset.y == limit.y);
   }
 
+  STD_TEST(ScrolledTranscriptMovesItsBubbleAndRule) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"hello"));
+    auto *answer = harness.store.addMessage(
+        0, chat::Role::Assistant, StringView(u8"the answer"));
+    harness.store.appendReasoning(
+        answer,
+        StringView(u8"line one\nline two\nline three\nline four\nline five"
+                   u8"\nline six\nline seven\nline eight\nline nine\nline ten"
+                   u8"\nline eleven\nline twelve\nline thirteen"));
+    harness.sync();
+    harness.arrange(1000.0f, 300.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+
+    // Back to the top, where the single user bubble and the Thought rule show.
+    list->scrollBy(0.0f, -list->scrollOffset().y);
+    harness.root.invalidate();
+
+    const auto findShapes = [](cx::DrawList const &out, cx::Rect &bubble,
+                               cx::Rect &rule) {
+      bool foundBubble = false;
+      bool foundRule = false;
+
+      for (size_t i = 0; i < out.size(); ++i) {
+        const cx::DrawCommand &command = out.commands()[i];
+
+        if (command.kind == cx::DrawCommandKind::Round &&
+            command.radius == 20.0f &&
+            command.rect.x > chatui::sidebarWidth) {
+          bubble = command.rect;
+          foundBubble = true;
+        }
+        if (command.kind == cx::DrawCommandKind::Rect &&
+            command.rect.w == 1.0f && command.rect.h > 1.0f &&
+            command.rect.x > chatui::sidebarWidth) {
+          rule = command.rect;
+          foundRule = true;
+        }
+      }
+
+      return foundBubble && foundRule;
+    };
+
+    cx::DrawList atTop;
+
+    STD_INSIST(harness.root.paint(atTop));
+    STD_INSIST(list->scrollOffset().y == 0.0f);
+
+    cx::Rect bubbleTop{};
+    cx::Rect ruleTop{};
+
+    STD_INSIST(findShapes(atTop, bubbleTop, ruleTop));
+
+    // Wheel down: content moves up by 40, so the bubble background and the
+    // Thought rule must move with their text instead of staying behind.
+    list->scrollBy(0.0f, 40.0f);
+    harness.root.invalidate();
+
+    cx::DrawList scrolled;
+
+    STD_INSIST(harness.root.paint(scrolled));
+
+    cx::Rect bubbleMoved{};
+    cx::Rect ruleMoved{};
+
+    STD_INSIST(findShapes(scrolled, bubbleMoved, ruleMoved));
+    STD_INSIST(bubbleMoved.y == bubbleTop.y - 40.0f);
+    STD_INSIST(ruleMoved.y == ruleTop.y - 40.0f);
+  }
+
+  STD_TEST(ComposerCaretStaysPaintedInLongInput) {
+    Harness harness;
+
+    harness.sync();
+    harness.arrange(1000.0f, 700.0f);
+
+    cx::TextArea *input = harness.ui->main()->input();
+    const stl::StringView lines =
+        StringView(u8"line one\nline two\nline three\nline four\nline five"
+                   u8"\nline six\nline seven\nline eight\nline nine\nline ten"
+                   u8"\nline eleven\nline twelve\nline thirteen\nline fourteen"
+                   u8"\nline fifteen");
+
+    input->setValue(lines);
+    harness.ui->main()->focusInput();
+    harness.root.invalidate();
+
+    cx::DrawList list;
+
+    STD_INSIST(harness.root.paint(list));
+
+    const cx::Rect caret = input->caretRect();
+    const cx::Rect box = input->windowBounds();
+
+    // The field scrolls to its caret and the caret is painted there, not just
+    // reported by caretRect().
+    STD_INSIST(caret.h > 4.0f);
+    STD_INSIST(caret.w == 1.0f);
+    STD_INSIST(caret.y >= box.y - 1.0f);
+    STD_INSIST(caret.y + caret.h <= box.bottom() + 1.0f);
+
+    bool painted = false;
+
+    for (size_t i = 0; i < list.size(); ++i) {
+      const cx::DrawCommand &command = list.commands()[i];
+
+      if (command.kind == cx::DrawCommandKind::Rect && command.rect.w == 1.0f &&
+          command.rect.h > 4.0f &&
+          command.rect.x == caret.x && command.rect.y == caret.y) {
+        painted = true;
+      }
+    }
+
+    STD_INSIST(painted);
+  }
+
+  STD_TEST(StreamingStaysRawThenRendersMarkdown) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User,
+                             StringView(u8"**literal** user"));
+    auto *answer = harness.store.addMessage(
+        0, chat::Role::Assistant, StringView(u8"**bold** answer"));
+
+    harness.store.appendReasoning(answer, StringView(u8"think **raw**"));
+
+    harness.ui->main()->setStreaming(true);
+    harness.sync();
+    harness.arrange(1000.0f, 700.0f);
+
+    const auto hasText = [](cx::DrawList const &list, stl::StringView needle) {
+      for (size_t i = 0; i < list.size(); ++i) {
+        const cx::DrawCommand &command = list.commands()[i];
+
+        if (command.kind == cx::DrawCommandKind::Text &&
+            command.text == needle) {
+          return true;
+        }
+      }
+
+      return false;
+    };
+
+    cx::DrawList raw;
+
+    harness.root.invalidate();
+    STD_INSIST(harness.root.paint(raw));
+    STD_INSIST(hasText(raw, StringView(u8"**bold** answer")));
+    STD_INSIST(!hasText(raw, StringView(u8"bold")));
+    STD_INSIST(hasText(raw, StringView(u8"**literal** user")));
+    STD_INSIST(hasText(raw, StringView(u8"think **raw**")));
+
+    // Generation finished: the answer and only the answer is re-rendered.
+    harness.ui->main()->setStreaming(false);
+    harness.arrange(1000.0f, 700.0f);
+    harness.root.invalidate();
+
+    cx::DrawList rich;
+
+    STD_INSIST(harness.root.paint(rich));
+    STD_INSIST(hasText(rich, StringView(u8"bold")));
+    STD_INSIST(hasText(rich, StringView(u8"answer")));
+    STD_INSIST(!hasText(rich, StringView(u8"**bold** answer")));
+    STD_INSIST(hasText(rich, StringView(u8"**literal** user")));
+    STD_INSIST(hasText(rich, StringView(u8"think **raw**")));
+  }
+
   STD_TEST(WheelUpUnsticksTheTranscript) {
     Harness harness;
 

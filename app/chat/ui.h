@@ -11,6 +11,7 @@
 // store's structural revision changes and refreshes only the live message while
 // a response streams.
 
+#include <app/chat/md_view.h>
 #include <app/chat/store.h>
 
 #include <mol/bricks/bricks.h>
@@ -313,6 +314,10 @@ public:
   // Copies the message's current text into the paragraphs (streaming).
   void refresh();
 
+  // Marks the answer text as a completed assistant answer and renders its
+  // markdown/TeX instead of the raw source.
+  void setMarkdown(bool markdown);
+
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
   void arrangeContent(cx::Rect content) override;
@@ -324,13 +329,19 @@ private:
   chat::Message *message_ = nullptr;
   cx::Paragraph *text_ = nullptr;
   cx::Paragraph *reasoning_ = nullptr;
+  MarkdownView *markdownView_ = nullptr;
   CaptionLabel *thought_ = nullptr;
   bool user_ = false;
   bool hasReasoning_ = false;
   bool system_ = false;
+  bool markdown_ = false;
+  bool rich_ = false;
   cx::Rect bubble_{};
   cx::Rect thoughtRect_{};
   cx::Rect reasoningRect_{};
+  // Arranged content origin: paint() translates the stored rectangles by the
+  // ancestor scroll offset (bounds() carries it, the stored rects do not).
+  cx::Point origin_{};
 };
 
 // The transcript: a Scroll that stacks message views and keeps itself pinned
@@ -348,6 +359,10 @@ public:
   // Copies the text of the message being streamed into its live bubble.
   void updateLive(stl::StringView text, stl::StringView reasoning);
 
+  // While streaming, the last assistant bubble stays raw; when streaming ends
+  // it is re-rendered as markdown/TeX.
+  void setStreaming(bool streaming);
+
   void scrollToBottom();
 
 protected:
@@ -360,6 +375,7 @@ private:
 
   cx::ViewRoot *root_ = nullptr;
   MessageView *live_ = nullptr;
+  bool streaming_ = false;
   bool stickToBottom_ = true;
   cx::f32 contentHeight_ = 0.0f;
 };
