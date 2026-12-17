@@ -764,6 +764,29 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(!damage.empty());
     STD_INSIST(damage.bounds().h >= viewport.h - 1.0f);
     STD_INSIST(damage.bounds().w >= viewport.w - 1.0f);
+
+    // A touchpad delivers fractions of a notch: a 10 px step up from the
+    // bottom must move the transcript instead of being snapped back by the
+    // sticky pin's 12 px at-bottom window.
+    cx::Damage consumed;
+
+    harness.root.takeDamage(consumed);
+    list->scrollToBottom();
+    harness.arrange(900.0f, 400.0f);
+    STD_INSIST(list->scrollOffset().y == list->maxScroll().y);
+
+    const cx::Point bottom = list->scrollOffset();
+
+    for (u32 i = 0; i < 4; ++i) {
+      cx::Event small;
+      small.type = cx::EventType::Wheel;
+      small.pos = viewport.center();
+      small.wheel = cx::Point{0.0f, 0.25f};
+      harness.root.handle(small);
+      harness.arrange(900.0f, 400.0f);
+      STD_INSIST(list->scrollOffset().y ==
+                 bottom.y - 10.0f * static_cast<cx::f32>(i + 1));
+    }
   }
 
   STD_TEST(WheelUpUnsticksTheTranscript) {
