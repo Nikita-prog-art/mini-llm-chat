@@ -317,6 +317,8 @@ private:
   u64 syncedRevision_ = 0;
 };
 
+class MessageList;
+
 // One message: the user's words in a right-aligned rounded bubble, the
 // assistant's answer as plain page text with a muted "Thought" block above it.
 class MessageView : public cx::View {
@@ -343,12 +345,18 @@ public:
   // a collapsible block opening/closing.
   void setScrollOwner(cx::Scroll *scroll) noexcept;
 
+  cx::Paragraph *textView() const noexcept { return text_; }
+  cx::Paragraph *reasoningView() const noexcept { return reasoning_; }
+  cx::MarkdownView *markdownView() const noexcept { return markdownView_; }
+
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
   void arrangeContent(cx::Rect content) override;
   void paint(cx::DrawList &out) const override;
 
 private:
+  friend class MessageList;
+
   cx::f32 bubbleWidthFor(cx::f32 width) const;
   void toggleReasoning();
 
@@ -372,8 +380,25 @@ private:
   cx::Point origin_{};
 };
 
+// A read-only text view that can take part in the transcript selection: either
+// a Paragraph (raw/plain text) or a MarkdownView (rendered markdown + TeX).
+struct SelectableTextTarget {
+  cx::View *view = nullptr;
+  cx::Paragraph *paragraph = nullptr;
+  cx::MarkdownView *markdown = nullptr;
+
+  u32 length() const;
+  u32 hit(cx::Point windowPoint) const;
+  bool hasSelection() const;
+  void setSelection(u32 start, u32 end) const;
+  void clearSelection() const;
+  void appendSelectedText(stl::Buffer &out) const;
+};
+
 // The transcript: a Scroll that stacks message views and keeps itself pinned
-// to the bottom while the user has not scrolled away.
+// to the bottom while the user has not scrolled away. It also owns the
+// cross-message text selection: drag with the left button, Ctrl+C copies the
+// visible text, Ctrl+A selects everything, Escape clears.
 class MessageList : public cx::Scroll {
 public:
   MessageList() noexcept;
@@ -391,6 +416,16 @@ public:
   // it is re-rendered as markdown/TeX.
   void setStreaming(bool streaming);
 
+  bool hasSelection() const noexcept;
+  bool selectionDragging() const noexcept;
+
+  // Mouse moves/ups are forwarded from ChatRoot when a drag leaves the
+  // transcript viewport, so releasing outside still ends the selection.
+  bool handleSelectionDrag(cx::Event const &event);
+
+  bool onEvent(cx::Event const &event) override;
+  bool onKeyDown(cx::Event const &event) override;
+
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
   void arrangeChildren(cx::Rect content) override;
@@ -398,10 +433,26 @@ protected:
 
 private:
   void clearChildren();
+  void collectSelectable(stl::Vector<SelectableTextTarget> &out) const;
+  bool selectionMouseDown(cx::Event const &event);
+  bool selectionMouseMove(cx::Event const &event);
+  bool selectionMouseUp(cx::Event const &event);
+  bool updateSelectionFocus(cx::Point point);
+  bool hasSelectionState() const noexcept;
+
+  void applySelection();
+  bool clearSelection();
+  void copySelection();
+  void selectAllText();
 
   cx::ViewRoot *root_ = nullptr;
   MessageView *live_ = nullptr;
   bool streaming_ = false;
+  cx::View *selectionAnchorView_ = nullptr;
+  cx::View *selectionFocusView_ = nullptr;
+  u32 selectionAnchorOffset_ = 0;
+  u32 selectionFocusOffset_ = 0;
+  bool selecting_ = false;
 };
 
 class SettingsPane : public cx::View {
@@ -510,6 +561,7 @@ public:
   MainPane *main() const noexcept;
 
   void paint(cx::DrawList &out) const override;
+  bool onEvent(cx::Event const &event) override;
 
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;

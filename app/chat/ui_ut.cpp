@@ -3,6 +3,7 @@
 
 // build.py compiles only *_ut.cpp files into the test binary.
 
+#include <mol/host/clipboard.h>
 #include <mol/view/view.h>
 
 #include <std/str/view.h>
@@ -824,5 +825,89 @@ STD_TEST_SUITE(ChatUi) {
     harness.root.handle(wheel);
 
     STD_INSIST(list->scrollOffset().y == list->maxScroll().y);
+  }
+
+  STD_TEST(SelectsAndCopiesTranscriptTextAcrossMessages) {
+    Harness harness;
+    cx::clipboard().install(nullptr, nullptr, nullptr);
+    cx::clipboard().set(cx::StringView());
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"alpha beta"));
+    auto *answer = harness.store.addMessage(0, chat::Role::Assistant,
+                                            StringView(u8"gamma delta"));
+    harness.store.appendReasoning(answer, StringView(u8"thought one"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *first = static_cast<chatui::MessageView *>(list->child(0));
+    auto *last = static_cast<chatui::MessageView *>(list->child(1));
+    cx::Paragraph *firstText = first->textView();
+    cx::MarkdownView *markdown = last->markdownView();
+
+    STD_INSIST(firstText != nullptr);
+    STD_INSIST(markdown != nullptr);
+    STD_INSIST(!list->hasSelection());
+
+    const cx::Rect from = firstText->windowBounds();
+    const cx::Rect to = markdown->windowBounds();
+    cx::Event event;
+    event.type = cx::EventType::MouseDown;
+    event.button = cx::MouseButton::Left;
+    event.pos = cx::Point{from.x + 1.0f, from.y + 1.0f};
+    STD_INSIST(harness.root.handle(event));
+    event.type = cx::EventType::MouseMove;
+    event.pos = cx::Point{to.x + to.w - 1.0f, to.y + to.h - 1.0f};
+    STD_INSIST(harness.root.handle(event));
+    event.type = cx::EventType::MouseUp;
+    STD_INSIST(harness.root.handle(event));
+
+    STD_INSIST(list->hasSelection());
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() ==
+               StringView(u8"alpha beta\nthought one\ngamma delta"));
+
+    // Escape clears the highlight.
+    harness.key(cx::Key::Escape);
+    STD_INSIST(!list->hasSelection());
+  }
+
+  STD_TEST(SelectAllCopiesRenderedMarkdownAndRawTex) {
+    Harness harness;
+    cx::clipboard().install(nullptr, nullptr, nullptr);
+    cx::clipboard().set(cx::StringView());
+
+    harness.store.addMessage(
+        0, chat::Role::Assistant,
+        StringView(u8"# Title\n\n**bold** and `code`\n\nInline $E=mc^2$ "
+                   u8"formula.\n\n$$\\frac{1}{2}$$\n\n```\nline one\nline "
+                   u8"two\n```"));
+    harness.sync();
+    harness.arrange(1000.0f, 800.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *view = static_cast<chatui::MessageView *>(list->child(0));
+    cx::MarkdownView *markdown = view->markdownView();
+
+    STD_INSIST(markdown != nullptr);
+
+    // A press on the rendered answer focuses the transcript without selecting.
+    const cx::Rect box = markdown->windowBounds();
+    cx::Event event;
+    event.type = cx::EventType::MouseDown;
+    event.button = cx::MouseButton::Left;
+    event.pos = cx::Point{box.x + 4.0f, box.y + 4.0f};
+    STD_INSIST(harness.root.handle(event));
+    event.type = cx::EventType::MouseUp;
+    STD_INSIST(harness.root.handle(event));
+
+    harness.key(cx::Key::A, cx::Mods::Ctrl);
+    STD_INSIST(list->hasSelection());
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+
+    STD_INSIST(
+        cx::clipboard().text() ==
+        StringView(u8"Title\nbold and code\nInline $E=mc^2$ formula.\n"
+                   u8"$$\\frac{1}{2}$$\nline one\nline two"));
   }
 }

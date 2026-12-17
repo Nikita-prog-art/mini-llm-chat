@@ -1,6 +1,7 @@
 #include <app/chat/ui.h>
 
 #include <mol/bricks/theme.h>
+#include <mol/host/clipboard.h>
 #include <mol/text/text.h>
 
 #include <stdio.h>
@@ -1122,9 +1123,64 @@ void MessageView::paint(cx::DrawList &out) const {
 
 // ---- MessageList ---------------------------------------------------------
 
+u32 SelectableTextTarget::length() const {
+  if (paragraph != nullptr) {
+    return paragraph->selectableLength();
+  }
+  if (markdown != nullptr) {
+    return markdown->selectableLength();
+  }
+  return 0;
+}
+
+u32 SelectableTextTarget::hit(cx::Point windowPoint) const {
+  if (paragraph != nullptr) {
+    return paragraph->textOffsetAt(windowPoint);
+  }
+  if (markdown != nullptr) {
+    return markdown->textOffsetAt(windowPoint);
+  }
+  return 0;
+}
+
+bool SelectableTextTarget::hasSelection() const {
+  if (paragraph != nullptr) {
+    return paragraph->hasSelection();
+  }
+  if (markdown != nullptr) {
+    return markdown->hasSelection();
+  }
+  return false;
+}
+
+void SelectableTextTarget::setSelection(u32 start, u32 end) const {
+  if (paragraph != nullptr) {
+    paragraph->setSelection(start, end);
+  } else if (markdown != nullptr) {
+    markdown->setSelection(start, end);
+  }
+}
+
+void SelectableTextTarget::clearSelection() const {
+  if (paragraph != nullptr) {
+    paragraph->clearSelection();
+  } else if (markdown != nullptr) {
+    markdown->clearSelection();
+  }
+}
+
+void SelectableTextTarget::appendSelectedText(stl::Buffer &out) const {
+  if (paragraph != nullptr) {
+    paragraph->appendSelectedText(out);
+  } else if (markdown != nullptr) {
+    markdown->appendSelectedText(out);
+  }
+}
+
 MessageList::MessageList() noexcept {
   setClipsChildren(true);
   setPadding(0.0f);
+  setCanFocus(true);
 }
 
 MessageList::~MessageList() = default;
@@ -1132,6 +1188,8 @@ MessageList::~MessageList() = default;
 void MessageList::build(cx::ViewRoot &root) { root_ = &root; }
 
 void MessageList::clearChildren() {
+  clearSelection();
+
   while (childCount() > 0) {
     removeChild(child(0));
   }
@@ -1185,6 +1243,10 @@ void MessageList::updateLive(stl::StringView text, stl::StringView reasoning) {
     return;
   }
 
+  if (hasSelectionState()) {
+    clearSelection();
+  }
+
   // The controller passes the deltas for tests; the message pointer the
   // bubble holds already carries the accumulated text, so refresh() is the
   // single source of truth.
@@ -1195,6 +1257,10 @@ void MessageList::updateLive(stl::StringView text, stl::StringView reasoning) {
 }
 
 void MessageList::setStreaming(bool streaming) {
+  if (streaming_ != streaming && hasSelectionState()) {
+    clearSelection();
+  }
+
   streaming_ = streaming;
 
   if (!streaming_ && live_ != nullptr) {
@@ -1217,6 +1283,363 @@ cx::Rect columnOf(cx::Rect content) {
                   content.h};
 }
 } // namespace
+
+void MessageList::collectSelectable(
+    stl::Vector<SelectableTextTarget> &out) const {
+  out.clear();
+
+  for (size_t i = 0; i < childCount(); ++i) {
+    auto *message = static_cast<MessageView *>(child(i));
+
+    if (message == nullptr) {
+      continue;
+    }
+
+    if (message->hasReasoning_ && !message->reasoningCollapsed_ &&
+        message->reasoning_ != nullptr) {
+      SelectableTextTarget target;
+      target.view = message->reasoning_;
+      target.paragraph = message->reasoning_;
+      if (target.length() > 0) {
+        out.pushBack(target);
+      }
+    }
+
+    cx::View *answer = message->rich_
+                           ? static_cast<cx::View *>(message->markdownView_)
+                           : static_cast<cx::View *>(message->text_);
+    if (answer == nullptr) {
+      continue;
+    }
+
+    SelectableTextTarget target;
+    target.view = answer;
+    if (message->rich_) {
+      target.markdown = message->markdownView_;
+    } else {
+      target.paragraph = message->text_;
+    }
+    if (target.length() > 0) {
+      out.pushBack(target);
+    }
+  }
+}
+
+bool MessageList::hasSelectionState() const noexcept {
+  if (selectionAnchorView_ == nullptr || selectionFocusView_ == nullptr) {
+    return false;
+  }
+  return selectionAnchorView_ != selectionFocusView_ ||
+         selectionAnchorOffset_ != selectionFocusOffset_;
+}
+
+bool MessageList::hasSelection() const noexcept { return hasSelectionState(); }
+
+bool MessageList::selectionDragging() const noexcept { return selecting_; }
+
+void MessageList::applySelection() {
+  stl::Vector<SelectableTextTarget> targets;
+  collectSelectable(targets);
+
+  u32 anchorIndex = 0;
+  u32 focusIndex = 0;
+  bool foundAnchor = false;
+  bool foundFocus = false;
+
+  for (u32 i = 0; i < targets.length(); ++i) {
+    if (targets[i].view == selectionAnchorView_) {
+      anchorIndex = i;
+      foundAnchor = true;
+    }
+    if (targets[i].view == selectionFocusView_) {
+      focusIndex = i;
+      foundFocus = true;
+    }
+  }
+
+  if (!foundAnchor || !foundFocus) {
+    for (u32 i = 0; i < targets.length(); ++i) {
+      targets[i].clearSelection();
+    }
+    selectionAnchorView_ = nullptr;
+    selectionFocusView_ = nullptr;
+    selectionAnchorOffset_ = 0;
+    selectionFocusOffset_ = 0;
+    selecting_ = false;
+    return;
+  }
+
+  u32 anchorOffset = selectionAnchorOffset_;
+  u32 focusOffset = selectionFocusOffset_;
+  const u32 length = targets[anchorIndex].length();
+  if (anchorOffset > length) {
+    anchorOffset = length;
+  }
+  const u32 focusLength = targets[focusIndex].length();
+  if (focusOffset > focusLength) {
+    focusOffset = focusLength;
+  }
+
+  if (anchorIndex > focusIndex) {
+    const u32 swapIndex = anchorIndex;
+    anchorIndex = focusIndex;
+    focusIndex = swapIndex;
+    const u32 swapOffset = anchorOffset;
+    anchorOffset = focusOffset;
+    focusOffset = swapOffset;
+  }
+
+  for (u32 i = 0; i < targets.length(); ++i) {
+    const u32 targetLength = targets[i].length();
+    u32 start = 0;
+    u32 end = targetLength;
+
+    if (anchorIndex == focusIndex) {
+      if (i != anchorIndex) {
+        targets[i].clearSelection();
+        continue;
+      }
+      start = anchorOffset < focusOffset ? anchorOffset : focusOffset;
+      end = anchorOffset < focusOffset ? focusOffset : anchorOffset;
+    } else if (i == anchorIndex) {
+      start = anchorOffset;
+      end = targetLength;
+    } else if (i == focusIndex) {
+      start = 0;
+      end = focusOffset;
+    } else if (i < anchorIndex || i > focusIndex) {
+      targets[i].clearSelection();
+      continue;
+    }
+
+    if (start > targetLength) {
+      start = targetLength;
+    }
+    if (end > targetLength) {
+      end = targetLength;
+    }
+    if (start >= end) {
+      targets[i].clearSelection();
+    } else {
+      targets[i].setSelection(start, end);
+    }
+  }
+}
+
+bool MessageList::clearSelection() {
+  stl::Vector<SelectableTextTarget> targets;
+  collectSelectable(targets);
+
+  for (u32 i = 0; i < targets.length(); ++i) {
+    targets[i].clearSelection();
+  }
+
+  const bool had = selectionAnchorView_ != nullptr || selectionFocusView_ != nullptr;
+  selectionAnchorView_ = nullptr;
+  selectionFocusView_ = nullptr;
+  selectionAnchorOffset_ = 0;
+  selectionFocusOffset_ = 0;
+  selecting_ = false;
+  return had;
+}
+
+bool MessageList::selectionMouseDown(cx::Event const &event) {
+  if (event.button != cx::MouseButton::Left) {
+    return false;
+  }
+
+  stl::Vector<SelectableTextTarget> targets;
+  collectSelectable(targets);
+
+  for (u32 i = 0; i < targets.length(); ++i) {
+    const cx::Rect box = targets[i].view->windowBounds();
+    if (box.w <= 0.0f || box.h <= 0.0f) {
+      continue;
+    }
+    if (event.pos.x < box.x || event.pos.x >= box.x + box.w ||
+        event.pos.y < box.y || event.pos.y >= box.y + box.h) {
+      continue;
+    }
+
+    clearSelection();
+    selectionAnchorView_ = targets[i].view;
+    selectionFocusView_ = targets[i].view;
+    selectionAnchorOffset_ = targets[i].hit(event.pos);
+    selectionFocusOffset_ = selectionAnchorOffset_;
+    selecting_ = true;
+    return true;
+  }
+
+  if (hasSelectionState()) {
+    clearSelection();
+    return true;
+  }
+  return false;
+}
+
+bool MessageList::updateSelectionFocus(cx::Point point) {
+  stl::Vector<SelectableTextTarget> targets;
+  collectSelectable(targets);
+
+  if (targets.empty()) {
+    return false;
+  }
+
+  u32 best = 0;
+  bool found = false;
+
+  for (u32 i = 0; i < targets.length(); ++i) {
+    const cx::Rect box = targets[i].view->windowBounds();
+    if (point.x >= box.x && point.x < box.x + box.w && point.y >= box.y &&
+        point.y < box.y + box.h) {
+      best = i;
+      found = true;
+      break;
+    }
+  }
+
+  if (!found) {
+    f32 bestDistance = 1.0e30f;
+    for (u32 i = 0; i < targets.length(); ++i) {
+      const cx::Rect box = targets[i].view->windowBounds();
+      const f32 distance = point.y < box.y
+                               ? box.y - point.y
+                               : (point.y >= box.y + box.h
+                                      ? point.y - (box.y + box.h)
+                                      : 0.0f);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = i;
+      }
+    }
+  }
+
+  const cx::Rect box = targets[best].view->windowBounds();
+  u32 offset = 0;
+  if (point.y < box.y) {
+    offset = 0;
+  } else if (point.y >= box.y + box.h) {
+    offset = targets[best].length();
+  } else {
+    offset = targets[best].hit(point);
+  }
+
+  selectionFocusView_ = targets[best].view;
+  selectionFocusOffset_ = offset;
+  applySelection();
+  return true;
+}
+
+bool MessageList::selectionMouseMove(cx::Event const &event) {
+  if (!selecting_) {
+    return false;
+  }
+
+  (void)updateSelectionFocus(event.pos);
+  return true;
+}
+
+bool MessageList::selectionMouseUp(cx::Event const &event) {
+  if (!selecting_) {
+    return false;
+  }
+  if (event.button == cx::MouseButton::Left) {
+    (void)updateSelectionFocus(event.pos);
+  }
+  selecting_ = false;
+  return true;
+}
+
+bool MessageList::handleSelectionDrag(cx::Event const &event) {
+  if (event.type == cx::EventType::MouseMove) {
+    return selectionMouseMove(event);
+  }
+  if (event.type == cx::EventType::MouseUp) {
+    return selectionMouseUp(event);
+  }
+  return false;
+}
+
+bool MessageList::onEvent(cx::Event const &event) {
+  switch (event.type) {
+  case cx::EventType::MouseDown:
+    return selectionMouseDown(event);
+  case cx::EventType::MouseMove:
+    return selectionMouseMove(event);
+  case cx::EventType::MouseUp:
+    return selectionMouseUp(event);
+  default:
+    return false;
+  }
+}
+
+void MessageList::copySelection() {
+  stl::Vector<SelectableTextTarget> targets;
+  collectSelectable(targets);
+
+  stl::Buffer out;
+
+  for (u32 i = 0; i < targets.length(); ++i) {
+    if (!targets[i].hasSelection()) {
+      continue;
+    }
+
+    stl::Buffer part;
+    targets[i].appendSelectedText(part);
+    if (part.used() == 0) {
+      continue;
+    }
+    if (out.used() > 0 && static_cast<const u8 *>(out.data())[out.used() - 1] != u8'\n') {
+      out.append(u8"\n", 1);
+    }
+    out.append(part.data(), part.used());
+  }
+
+  if (out.used() > 0) {
+    cx::clipboard().set(stl::StringView(out));
+  }
+}
+
+void MessageList::selectAllText() {
+  stl::Vector<SelectableTextTarget> targets;
+  collectSelectable(targets);
+
+  if (targets.empty()) {
+    clearSelection();
+    return;
+  }
+
+  clearSelection();
+  selectionAnchorView_ = targets[0].view;
+  selectionAnchorOffset_ = 0;
+  selectionFocusView_ = targets[targets.length() - 1].view;
+  selectionFocusOffset_ = targets[targets.length() - 1].length();
+  applySelection();
+}
+
+bool MessageList::onKeyDown(cx::Event const &event) {
+  const bool ctrl = cx::hasMod(event.mods, cx::Mods::Ctrl);
+
+  if (ctrl && event.key == cx::Key::C) {
+    if (hasSelectionState()) {
+      copySelection();
+      return true;
+    }
+    return false;
+  }
+
+  if (ctrl && event.key == cx::Key::A) {
+    selectAllText();
+    return true;
+  }
+
+  if (event.key == cx::Key::Escape && hasSelectionState()) {
+    clearSelection();
+    return true;
+  }
+
+  return false;
+}
 
 void MessageList::paint(cx::DrawList &out) const {
   out.rect(bounds(), palette::pageBackground);
@@ -1722,6 +2145,16 @@ void ChatRoot::build(cx::ViewRoot &root, AppActions *app) {
 Sidebar *ChatRoot::sidebar() const noexcept { return sidebar_; }
 
 MainPane *ChatRoot::main() const noexcept { return main_; }
+
+bool ChatRoot::onEvent(cx::Event const &event) {
+  if ((event.type == cx::EventType::MouseMove ||
+       event.type == cx::EventType::MouseUp) &&
+      main_ != nullptr && main_->messages() != nullptr &&
+      main_->messages()->selectionDragging()) {
+    return main_->messages()->handleSelectionDrag(event);
+  }
+  return false;
+}
 
 cx::Size ChatRoot::measureContent(cx::Constraints constraints) const {
   const f32 width =

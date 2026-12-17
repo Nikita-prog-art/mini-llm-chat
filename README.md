@@ -29,6 +29,11 @@ and a round send button.
   integrals with limits, matrices and aligned rows. A formula outside the
   supported subset stays visible as its source text. While tokens stream, the
   answer stays plain text.
+* **Text selection and copy**: drag with the left button across the transcript
+  (including rendered Markdown and TeX) to select, `Ctrl+A` to select the whole
+  visible transcript, `Ctrl+C` to copy and `Esc` to clear. Copy takes the
+  visible text; a selected TeX formula copies its raw `$...$` / `$$...$$`
+  source.
 * **Several conversations** in the sidebar, sorted newest-first by the last
   message activity (a new message or a freshly created chat moves to the top):
   new, select, delete, auto-title from the first user message, rename in the
@@ -109,9 +114,12 @@ chat [--headless] [--demo] [--shot=FILE.bmp] [--state=FILE.json]
 
 `Enter` sends, `Shift+Enter` inserts a newline, `Ctrl+A/C/X/V` select all,
 copy, cut and paste, arrows/`Home`/`End` move the caret (Up/Down keep the column
-across wrapped lines), `Esc` leaves the input. The wheel scrolls the transcript
-and the sidebar; the transcript sticks to the bottom while a response streams
-unless you scroll up.
+across wrapped lines), `Esc` leaves the input. In the transcript, drag with the
+left button to select across messages (raw thoughts, plain text, rendered
+Markdown and TeX), `Ctrl+A` selects the visible transcript, `Ctrl+C` copies and
+`Esc` clears the selection. The wheel scrolls the transcript and the sidebar;
+the transcript sticks to the bottom while a response streams unless you scroll
+up.
 
 ## Windows cross build
 
@@ -251,7 +259,11 @@ and message body need them:
   `blockLineAt` / `blockOffsetAtX` for caret math.
 * [`mol/bricks/paragraph.h`](third_party/cxmol/mol/bricks/paragraph.h) — a
   wrapped, variable-height read-only text brick with `Text`, `Muted`, `Align`
-  and a layout memoized by width and text length.
+  and a layout memoized by width and text length; selection offsets, hit-testing
+  and highlight painting.
+* [`mol/text/selection.h`](third_party/cxmol/mol/text/selection.h) — shared
+  selectable-run geometry for read-only widgets: flat-text offsets, hit-testing,
+  copying and highlight painting, with atomic runs for formulas.
 * [`mol/bricks/text_area.h`](third_party/cxmol/mol/bricks/text_area.h) — the
   multi-line editor: 4 KiB fixed buffer, caret/selection, clipboard, visual
   Up/Down/Home/End, click-to-caret, internal scroll, `Rows`/`MaxHeight`, IME
@@ -265,7 +277,9 @@ and message body need them:
   `MarkdownView` brick plus its parser/layout: headings, bold/italic, inline
   and fenced code, lists, quotes, rules, styled links, inline `$...$` and
   display `$$...$$` TeX; colors come from the installed `Theme` (`link`,
-  `divider`, `surface`, `text`, `muted`).
+  `divider`, `surface`, `text`, `muted`). `MarkdownView` exposes the same
+  selection API as `Paragraph`: rendered text copies visibly and formula runs
+  copy their raw source.
 * [`mol/bricks/scroll.h`](third_party/cxmol/mol/bricks/scroll.h) — `Scroll`
   gained an opt-in sticky-bottom mode (`setStickToBottom` / `scrollToBottom`):
   it follows growing content until the reader scrolls away and re-arms near the
@@ -293,10 +307,10 @@ They live in cxmol master and are built by this project from the submodule;
   the logical prefix, which is exact for the LTR case and an approximation for
   mixed-direction paragraphs.
 * **Rendered answers are not interactive yet**: Markdown links are styled and
-  underlined but clicking one does not open a browser; reasoning is shown
-  inline (muted), there is no collapse toggle yet, and messages cannot be edited
-  or regenerated. While a response streams, its text (and the thought block)
-  stays raw; Markdown+TeX is rendered once generation finishes.
+  underlined but clicking one does not open a browser, and messages cannot be
+  edited or regenerated. Text selection copies visible text; TeX formulas are
+  atomic and copy their raw source. While a response streams, its text (and the
+  thought block) stays raw; Markdown+TeX is rendered once generation finishes.
 * Switching chats or clearing while a response streams stops that response.
 
 ## Acknowledgements
