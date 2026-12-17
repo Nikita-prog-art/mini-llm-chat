@@ -1155,14 +1155,14 @@ void SelectableTextTarget::wordRangeAt(cx::Point windowPoint, u32 &start,
   }
 }
 
-void SelectableTextTarget::lineRangeAt(cx::Point windowPoint, u32 &start,
-                                        u32 &end) const {
+void SelectableTextTarget::paragraphRangeAt(cx::Point windowPoint, u32 &start,
+                                             u32 &end) const {
   start = 0;
   end = 0;
   if (paragraph != nullptr) {
-    paragraph->lineRangeAt(windowPoint, start, end);
+    paragraph->paragraphRangeAt(windowPoint, start, end);
   } else if (markdown != nullptr) {
-    markdown->lineRangeAt(windowPoint, start, end);
+    markdown->paragraphRangeAt(windowPoint, start, end);
   }
 }
 
@@ -1221,6 +1221,9 @@ void MessageList::clearChildren() {
   lastClickValid_ = false;
   lastClickView_ = nullptr;
   clickCount_ = 1;
+  rangeDragPending_ = false;
+  baseAnchorView_ = nullptr;
+  baseFocusView_ = nullptr;
 }
 
 void MessageList::sync(chat::ChatStore &store) {
@@ -1392,6 +1395,9 @@ void MessageList::applySelection() {
     selectionAnchorOffset_ = 0;
     selectionFocusOffset_ = 0;
     selecting_ = false;
+    rangeDragPending_ = false;
+    baseAnchorView_ = nullptr;
+    baseFocusView_ = nullptr;
     return;
   }
 
@@ -1466,6 +1472,9 @@ bool MessageList::clearSelection() {
   selectionAnchorOffset_ = 0;
   selectionFocusOffset_ = 0;
   selecting_ = false;
+  rangeDragPending_ = false;
+  baseAnchorView_ = nullptr;
+  baseFocusView_ = nullptr;
   return had;
 }
 
@@ -1508,25 +1517,26 @@ bool MessageList::selectionMouseDown(cx::Event const &event) {
 
     clearSelection();
 
-    if (clickCount_ == 2) {
+    if (clickCount_ == 2 || clickCount_ == 3) {
       u32 start = 0;
       u32 end = 0;
-      targets[i].wordRangeAt(event.pos, start, end);
+      if (clickCount_ == 2) {
+        targets[i].wordRangeAt(event.pos, start, end);
+      } else {
+        targets[i].paragraphRangeAt(event.pos, start, end);
+      }
       selectionAnchorView_ = targets[i].view;
       selectionFocusView_ = targets[i].view;
       selectionAnchorOffset_ = start;
       selectionFocusOffset_ = end;
-      selecting_ = false;
-      applySelection();
-    } else if (clickCount_ == 3) {
-      u32 start = 0;
-      u32 end = 0;
-      targets[i].lineRangeAt(event.pos, start, end);
-      selectionAnchorView_ = targets[i].view;
-      selectionFocusView_ = targets[i].view;
-      selectionAnchorOffset_ = start;
-      selectionFocusOffset_ = end;
-      selecting_ = false;
+      selecting_ = true;
+      // Keep the base range: the first MouseMove after this press extends it
+      // from the nearer edge instead of collapsing it to the pointer.
+      rangeDragPending_ = true;
+      baseAnchorView_ = selectionAnchorView_;
+      baseAnchorOffset_ = start;
+      baseFocusView_ = selectionFocusView_;
+      baseFocusOffset_ = end;
       applySelection();
     } else {
       selectionAnchorView_ = targets[i].view;
@@ -1534,6 +1544,9 @@ bool MessageList::selectionMouseDown(cx::Event const &event) {
       selectionAnchorOffset_ = targets[i].hit(event.pos);
       selectionFocusOffset_ = selectionAnchorOffset_;
       selecting_ = true;
+      rangeDragPending_ = false;
+      baseAnchorView_ = nullptr;
+      baseFocusView_ = nullptr;
     }
 
     lastClickValid_ = true;
@@ -1546,6 +1559,9 @@ bool MessageList::selectionMouseDown(cx::Event const &event) {
   lastClickValid_ = false;
   lastClickView_ = nullptr;
   clickCount_ = 1;
+  rangeDragPending_ = false;
+  baseAnchorView_ = nullptr;
+  baseFocusView_ = nullptr;
 
   if (hasSelectionState()) {
     clearSelection();
@@ -1554,7 +1570,8 @@ bool MessageList::selectionMouseDown(cx::Event const &event) {
   return false;
 }
 
-bool MessageList::updateSelectionFocus(cx::Point point) {
+bool MessageList::selectionPointTarget(cx::Point point, cx::View *&view,
+                                        u32 &offset) const {
   stl::Vector<SelectableTextTarget> targets;
   collectSelectable(targets);
 
@@ -1592,7 +1609,8 @@ bool MessageList::updateSelectionFocus(cx::Point point) {
   }
 
   const cx::Rect box = targets[best].view->windowBounds();
-  u32 offset = 0;
+
+  view = targets[best].view;
   if (point.y < box.y) {
     offset = 0;
   } else if (point.y >= box.y + box.h) {
@@ -1600,16 +1618,110 @@ bool MessageList::updateSelectionFocus(cx::Point point) {
   } else {
     offset = targets[best].hit(point);
   }
+  return true;
+}
 
-  selectionFocusView_ = targets[best].view;
+bool MessageList::updateSelectionFocus(cx::Point point) {
+  cx::View *view = nullptr;
+  u32 offset = 0;
+
+  if (!selectionPointTarget(point, view, offset)) {
+    return false;
+  }
+
+  selectionFocusView_ = view;
   selectionFocusOffset_ = offset;
   applySelection();
   return true;
 }
 
+void MessageList::extendSelectionFromBase(cx::Point point) {
+  cx::View *view = nullptr;
+  u32 offset = 0;
+
+  if (!selectionPointTarget(point, view, offset)) {
+    return;
+  }
+
+  stl::Vector<SelectableTextTarget> targets;
+  collectSelectable(targets);
+
+  u32 baseAnchorIndex = 0;
+  u32 baseFocusIndex = 0;
+  u32 dragIndex = 0;
+  bool foundAnchor = false;
+  bool foundFocus = false;
+  bool foundDrag = false;
+
+  for (u32 i = 0; i < targets.length(); ++i) {
+    if (targets[i].view == baseAnchorView_) {
+      baseAnchorIndex = i;
+      foundAnchor = true;
+    }
+    if (targets[i].view == baseFocusView_) {
+      baseFocusIndex = i;
+      foundFocus = true;
+    }
+    if (targets[i].view == view) {
+      dragIndex = i;
+      foundDrag = true;
+    }
+  }
+
+  if (!foundAnchor || !foundFocus || !foundDrag) {
+    return;
+  }
+
+  u32 startIndex = baseAnchorIndex;
+  u32 startOffset = baseAnchorOffset_;
+  u32 endIndex = baseFocusIndex;
+  u32 endOffset = baseFocusOffset_;
+
+  if (startIndex > endIndex ||
+      (startIndex == endIndex && startOffset > endOffset)) {
+    const u32 ti = startIndex;
+    startIndex = endIndex;
+    endIndex = ti;
+    const u32 to = startOffset;
+    startOffset = endOffset;
+    endOffset = to;
+  }
+
+  const bool before =
+      dragIndex < startIndex ||
+      (dragIndex == startIndex && offset < startOffset);
+  const bool after = dragIndex > endIndex ||
+                     (dragIndex == endIndex && offset > endOffset);
+
+  if (before) {
+    selectionAnchorView_ = view;
+    selectionAnchorOffset_ = offset;
+    selectionFocusView_ = targets[endIndex].view;
+    selectionFocusOffset_ = endOffset;
+  } else if (after) {
+    selectionAnchorView_ = targets[startIndex].view;
+    selectionAnchorOffset_ = startOffset;
+    selectionFocusView_ = view;
+    selectionFocusOffset_ = offset;
+  } else {
+    selectionAnchorView_ = targets[startIndex].view;
+    selectionAnchorOffset_ = startOffset;
+    selectionFocusView_ = targets[endIndex].view;
+    selectionFocusOffset_ = endOffset;
+  }
+
+  applySelection();
+}
+
 bool MessageList::selectionMouseMove(cx::Event const &event) {
   if (!selecting_) {
     return false;
+  }
+
+  if (rangeDragPending_) {
+    rangeDragPending_ = false;
+    extendSelectionFromBase(event.pos);
+    return true;
   }
 
   (void)updateSelectionFocus(event.pos);
@@ -1620,9 +1732,12 @@ bool MessageList::selectionMouseUp(cx::Event const &event) {
   if (!selecting_) {
     return false;
   }
-  if (event.button == cx::MouseButton::Left) {
+  if (event.button == cx::MouseButton::Left && baseAnchorView_ == nullptr) {
     (void)updateSelectionFocus(event.pos);
   }
+  rangeDragPending_ = false;
+  baseAnchorView_ = nullptr;
+  baseFocusView_ = nullptr;
   selecting_ = false;
   return true;
 }

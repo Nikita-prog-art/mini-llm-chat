@@ -1009,7 +1009,7 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(!list->hasSelection());
   }
 
-  STD_TEST(TripleClickSelectsTheLine) {
+  STD_TEST(TripleClickSelectsTheParagraph) {
     Harness harness;
     cx::clipboard().install(nullptr, nullptr, nullptr);
     cx::clipboard().set(cx::StringView());
@@ -1155,5 +1155,85 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(!damage.empty());
     STD_INSIST(damage.bounds().w >= main.w - 1.0f);
     STD_INSIST(damage.bounds().h >= main.h - 1.0f);
+  }
+
+  STD_TEST(MultiClickSelectionExtendsByDragging) {
+    Harness harness;
+    cx::clipboard().install(nullptr, nullptr, nullptr);
+    cx::clipboard().set(cx::StringView());
+
+    harness.store.addMessage(0, chat::Role::User,
+                             StringView(u8"alpha beta gamma"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *view = static_cast<chatui::MessageView *>(list->child(0));
+    cx::Rect box = view->textView()->windowBounds();
+
+    const cx::Point wordPoint{box.x + 6.0f * 8.0f + 8.0f, box.y + 5.0f};
+    const cx::Point leftPoint{box.x + 1.0f, box.y + 5.0f};
+
+    const auto mouse = [&](cx::EventType type, cx::MouseButton button,
+                           cx::Point point) {
+      cx::Event event;
+      event.type = type;
+      event.button = button;
+      event.pos = point;
+      return harness.root.handle(event);
+    };
+
+    // Double-click, keep the button held, drag left: the word stays selected
+    // and the drag extends from its left edge.
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     wordPoint));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left, wordPoint);
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                     wordPoint));
+    STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                     leftPoint));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left, leftPoint);
+
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"alpha beta"));
+
+    // Triple-click on the second paragraph and drag to the start of the first:
+    // the paragraph stays selected and the drag extends up to the pointer.
+    Harness second;
+    second.store.addMessage(0, chat::Role::User,
+                            StringView(u8"alpha beta\ngamma delta"));
+    second.sync();
+    second.arrange(900.0f, 400.0f);
+
+    chatui::MessageList *secondList = second.ui->main()->messages();
+    auto *secondView = static_cast<chatui::MessageView *>(secondList->child(0));
+    box = secondView->textView()->windowBounds();
+
+    const cx::Point secondLine{box.x + 10.0f * 8.0f + 4.0f, box.y + 21.0f};
+    const cx::Point firstLineStart{box.x + 1.0f, box.y + 5.0f};
+
+    const auto secondMouse = [&](cx::EventType type, cx::MouseButton button,
+                                 cx::Point point) {
+      cx::Event event;
+      event.type = type;
+      event.button = button;
+      event.pos = point;
+      return second.root.handle(event);
+    };
+
+    for (u32 click = 0; click < 2; ++click) {
+      secondMouse(cx::EventType::MouseDown, cx::MouseButton::Left, secondLine);
+      secondMouse(cx::EventType::MouseUp, cx::MouseButton::Left, secondLine);
+    }
+    STD_INSIST(secondMouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                           secondLine));
+    STD_INSIST(secondMouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                           firstLineStart));
+    secondMouse(cx::EventType::MouseUp, cx::MouseButton::Left, firstLineStart);
+
+    cx::clipboard().set(cx::StringView());
+    second.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() ==
+               StringView(u8"alpha beta\ngamma delta"));
   }
 }

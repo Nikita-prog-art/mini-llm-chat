@@ -394,7 +394,7 @@ struct SelectableTextTarget {
   u32 length() const;
   u32 hit(cx::Point windowPoint) const;
   void wordRangeAt(cx::Point windowPoint, u32 &start, u32 &end) const;
-  void lineRangeAt(cx::Point windowPoint, u32 &start, u32 &end) const;
+  void paragraphRangeAt(cx::Point windowPoint, u32 &start, u32 &end) const;
   bool hasSelection() const;
   void setSelection(u32 start, u32 end) const;
   void clearSelection() const;
@@ -450,6 +450,9 @@ private:
   bool selectionMouseMove(cx::Event const &event);
   bool selectionMouseUp(cx::Event const &event);
   bool updateSelectionFocus(cx::Point point);
+  bool selectionPointTarget(cx::Point point, cx::View *&view,
+                            u32 &offset) const;
+  void extendSelectionFromBase(cx::Point point);
   bool hasSelectionState() const noexcept;
 
   void applySelection();
@@ -467,6 +470,13 @@ private:
   cx::Point lastClickPoint_{};
   u64 lastClickUs_ = 0;
   u32 clickCount_ = 1;
+  // A double/triple click selects a word/paragraph on press; until the button
+  // is released, moving the pointer extends that base range.
+  bool rangeDragPending_ = false;
+  cx::View *baseAnchorView_ = nullptr;
+  u32 baseAnchorOffset_ = 0;
+  cx::View *baseFocusView_ = nullptr;
+  u32 baseFocusOffset_ = 0;
 };
 
 // A right-click menu over the transcript. While open it is a full-window
