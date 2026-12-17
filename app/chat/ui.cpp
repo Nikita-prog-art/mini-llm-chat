@@ -944,8 +944,18 @@ void MessageView::toggleReasoning() {
   if (thought_ != nullptr) {
     thought_->setCollapsed(reasoningCollapsed_);
   }
+  if (scrollOwner_ != nullptr) {
+    // Opening/closing the block changes the transcript height locally; keep
+    // the reader's position instead of letting a pinned scroll follow to the
+    // new bottom (which would jump past the block they just clicked).
+    scrollOwner_->holdScrollOnNextArrange();
+  }
 
   invalidate();
+}
+
+void MessageView::setScrollOwner(cx::Scroll *scroll) noexcept {
+  scrollOwner_ = scroll;
 }
 
 cx::f32 MessageView::bubbleWidthFor(f32 width) const {
@@ -1148,6 +1158,7 @@ void MessageList::sync(chat::ChatStore &store) {
     auto *bubble = root_->make<MessageView>();
 
     bubble->build(*root_, message);
+    bubble->setScrollOwner(this);
 
     const bool isLive =
         message->role == chat::Role::Assistant &&

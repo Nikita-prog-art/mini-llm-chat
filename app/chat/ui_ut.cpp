@@ -702,6 +702,56 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(hasText(reopened, StringView(u8"secret reasoning")));
   }
 
+  STD_TEST(ExpandingThoughtKeepsHeaderInPlace) {
+    Harness harness;
+
+    for (u32 i = 0; i < 12; ++i) {
+      harness.store.addMessage(0, chat::Role::User,
+                               StringView(u8"message that takes a line"));
+      harness.store.addMessage(0, chat::Role::Assistant,
+                               StringView(u8"answer that takes a line"));
+    }
+
+    auto *answer =
+        harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"done"));
+
+    harness.store.appendReasoning(
+        answer,
+        StringView(u8"thought line one thought line two thought line three "
+                   u8"thought line four thought line five thought line six"));
+
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *view = static_cast<chatui::MessageView *>(
+        list->child(list->childCount() - 1));
+
+    STD_INSIST(view != nullptr);
+    STD_INSIST(view->reasoningToggle() != nullptr);
+    STD_INSIST(list->scrollOffset().y > 0.0f);
+
+    // Collapsing at the bottom clamps the offset to the shorter content; the
+    // header can only stay as close as the content allows.
+    harness.click(view->reasoningToggle());
+    harness.arrange(900.0f, 400.0f);
+    STD_INSIST(view->reasoningCollapsed() == true);
+
+    const cx::Point collapsedOffset = list->scrollOffset();
+    const cx::Point collapsedToggle =
+        view->reasoningToggle()->windowBounds().center();
+
+    // Expanding is the case that used to jump to the end of the block: the
+    // offset and the header on screen must stay where the reader left them.
+    harness.click(view->reasoningToggle());
+    harness.arrange(900.0f, 400.0f);
+
+    STD_INSIST(view->reasoningCollapsed() == false);
+    STD_INSIST(list->scrollOffset().y == collapsedOffset.y);
+    STD_INSIST(view->reasoningToggle()->windowBounds().center().y ==
+               collapsedToggle.y);
+  }
+
   STD_TEST(WheelUpUnsticksTheTranscript) {
     Harness harness;
 

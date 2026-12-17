@@ -339,6 +339,10 @@ public:
   cx::Button *reasoningToggle() const noexcept;
   bool reasoningCollapsed() const noexcept;
 
+  // The enclosing transcript, told to hold its offset for the arrange caused by
+  // a collapsible block opening/closing.
+  void setScrollOwner(cx::Scroll *scroll) noexcept;
+
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
   void arrangeContent(cx::Rect content) override;
@@ -353,6 +357,7 @@ private:
   cx::Paragraph *reasoning_ = nullptr;
   cx::MarkdownView *markdownView_ = nullptr;
   ThoughtButton *thought_ = nullptr;
+  cx::Scroll *scrollOwner_ = nullptr;
   bool reasoningCollapsed_ = false;
   bool user_ = false;
   bool hasReasoning_ = false;
