@@ -411,6 +411,17 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
         presenter.present(host, list, damage);
 
         if (!windowShot.empty()) {
+          const u64 captureAt =
+              started + static_cast<u64>(windowShotDelayMs) * 1000ull;
+
+          if (windowShotDelayMs != 0 && cx::nowUs() < captureAt) {
+            // Let the window settle for the requested delay, then paint again
+            // and capture; otherwise the shot is written on the first frame.
+            app.viewRoot().frame().schedule(captureAt);
+            app.viewRoot().invalidate();
+            continue;
+          }
+
           const bool wrote = captureWindow(host, windowShot);
 
           fprintf(stderr, "chat: window shot %s\n",
@@ -458,6 +469,7 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
   bool headless = false;
   bool demo = false;
   bool settings = false;
+  bool stateSpecified = false;
   stl::StringView size(u8"1180x800");
 
   for (int i = 1; i < argc; ++i) {
@@ -475,6 +487,7 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
     if (arg.startsWith(stl::StringView(u8"--state="))) {
       statePath =
           arg.suffix(arg.length() - stl::StringView(u8"--state=").length());
+      stateSpecified = true;
       continue;
     }
     if (arg.startsWith(stl::StringView(u8"--url="))) {
@@ -527,6 +540,12 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
 
     fprintf(stderr, "chat: unknown argument %s\n", argv[i]);
     return 2;
+  }
+
+  // Demo and headless runs are synthetic unless a state path was named
+  // explicitly: never read or overwrite the user's real chats by accident.
+  if (!stateSpecified && (headless || demo)) {
+    statePath = stl::StringView();
   }
 
   cx::f32 width = 1180.0f;

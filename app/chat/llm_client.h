@@ -111,5 +111,6 @@ namespace chat {
         bool done_ = false;
         bool delivered_ = false;
         bool cancelled_ = false;
+        bool tooLarge_ = false;
     };
 }

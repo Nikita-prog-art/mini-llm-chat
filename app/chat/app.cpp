@@ -3,8 +3,87 @@
 #include <mol/bricks/theme.h>
 
 #include <stdio.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace chatapp {
+namespace {
+stl::Buffer withSuffix(stl::StringView path, stl::StringView suffix) {
+  stl::Buffer out(path);
+
+  out.append(suffix.data(), suffix.length());
+  return out;
+}
+
+bool statePathExists(stl::StringView path) {
+  stl::Buffer pathZ(path);
+
+  pathZ.cStr();
+#ifdef _WIN32
+  return ::_access(reinterpret_cast<const char *>(pathZ.data()), 0) == 0;
+#else
+  return ::access(reinterpret_cast<const char *>(pathZ.data()), F_OK) == 0;
+#endif
+}
+
+bool backupStateFile(stl::StringView path, stl::StringView backup) {
+  stl::Buffer fromZ(path);
+  stl::Buffer toZ(backup);
+
+  fromZ.cStr();
+  toZ.cStr();
+
+  FILE *from = fopen(reinterpret_cast<const char *>(fromZ.data()), "rb");
+
+  if (from == nullptr) {
+    return false;
+  }
+
+  FILE *to = fopen(reinterpret_cast<const char *>(toZ.data()), "wb");
+
+  if (to == nullptr) {
+    fclose(from);
+    return false;
+  }
+
+  u8 chunk[8192];
+  bool ok = true;
+
+  for (;;) {
+    const size_t read = fread(chunk, 1, sizeof(chunk), from);
+
+    if (read != 0 && fwrite(chunk, 1, read, to) != read) {
+      ok = false;
+      break;
+    }
+    if (read < sizeof(chunk)) {
+      break;
+    }
+  }
+
+  if (ok && fflush(to) != 0) {
+    ok = false;
+  }
+  if (fclose(to) != 0) {
+    ok = false;
+  }
+  if (fclose(from) != 0) {
+    ok = false;
+  }
+
+  if (!ok) {
+    remove(reinterpret_cast<const char *>(toZ.data()));
+  }
+
+  return ok;
+}
+} // namespace
+
 ChatApp::ChatApp(cx::ViewRoot &root, stl::StringView baseUrl,
                  stl::StringView statePath, stl::ObjPool *pool,
                  stl::CoroExecutor *exec)
@@ -13,9 +92,26 @@ ChatApp::ChatApp(cx::ViewRoot &root, stl::StringView baseUrl,
       chatClient_((pool ? pool : modelsPool_.mutPtr()), exec),
       modelsClient_((pool ? pool : modelsPool_.mutPtr()), exec) {
   // Load the saved document next to the running program; the path is a
-  // parameter so tests and screenshots use a throwaway state.
-  if (!statePath_.empty()) {
-    (void)store_.load(stl::StringView(statePath_));
+  // parameter so tests and screenshots use a throwaway state. If a readable
+  // file exists but does not parse, keep it as .bak before the fresh store is
+  // ever written back; if even that fails, do not overwrite it at all.
+  if (!statePath_.empty() && !store_.load(stl::StringView(statePath_)) &&
+      statePathExists(stl::StringView(statePath_))) {
+    stl::Buffer backup = withSuffix(stl::StringView(statePath_),
+                                    stl::StringView(u8".bak"));
+
+    if (backupStateFile(stl::StringView(statePath_), stl::StringView(backup))) {
+      const stl::StringView prefix(u8"Could not load saved chat; backup: ");
+
+      loadNotice_.append(prefix.data(), prefix.length());
+      loadNotice_.append(backup.data(), backup.used());
+    } else {
+      savingBlocked_ = true;
+      const stl::StringView message(
+          u8"Could not load saved chat; saving disabled to protect the file");
+
+      loadNotice_.append(message.data(), message.length());
+    }
   }
 }
 
@@ -30,7 +126,11 @@ void ChatApp::build() {
 
   sync();
   startModels();
-  setStatus(stl::StringView(u8"Ready"), false);
+  if (!loadNotice_.empty()) {
+    setStatus(stl::StringView(loadNotice_), true);
+  } else if (!modelsRequestActive() && statusText_.empty()) {
+    setStatus(stl::StringView(u8"Ready"), false);
+  }
   save();
 }
 
@@ -65,12 +165,11 @@ bool ChatApp::busy() const noexcept {
 }
 
 void ChatApp::bind() {
-  if (modelsClient_.active()) {
-    modelsClient_.bind(*this);
-  }
-  if (chatClient_.active()) {
-    chatClient_.bind(*this);
-  }
+  // Bind unconditionally: a request can finish between frames (or an SSE
+  // [DONE] can land before the first frame) while its completion is still
+  // waiting to be replayed. The clients ignore the call while cancelled.
+  modelsClient_.bind(*this);
+  chatClient_.bind(*this);
 }
 
 void ChatApp::sync() {
@@ -100,6 +199,7 @@ void ChatApp::startModels() {
 
   if (!modelsClient_.start(stl::StringView(baseUrl_), error)) {
     ui_->sidebar()->setStatus(stl::StringView(error));
+    setStatus(stl::StringView(error), true);
     return;
   }
 
@@ -237,11 +337,13 @@ void ChatApp::forceSync() {
 }
 
 void ChatApp::save() {
-  if (statePath_.empty()) {
+  if (statePath_.empty() || savingBlocked_) {
     return;
   }
 
-  (void)store_.save(stl::StringView(statePath_));
+  if (!store_.save(stl::StringView(statePath_))) {
+    setStatus(stl::StringView(u8"Could not save chat state"), true);
+  }
 }
 
 void ChatApp::newChat() {
@@ -405,7 +507,25 @@ void ChatApp::stop() {
     chatClient_.cancel();
   }
 
+  bool removedPlaceholder = false;
+
+  if (streamingMessage_ != nullptr && streamingMessage_->text.empty() &&
+      streamingMessage_->reasoning.empty()) {
+    chat::Conversation *conversation = store_.activeConversation();
+
+    if (conversation != nullptr && !conversation->messages.empty() &&
+        conversation->messages.back() == streamingMessage_) {
+      store_.removeLastMessage(store_.active());
+      streamingMessage_ = nullptr;
+      removedPlaceholder = true;
+    }
+  }
+
   finishStreaming(stl::StringView(u8"Stopped"), false);
+
+  if (removedPlaceholder) {
+    forceSync();
+  }
 }
 
 void ChatApp::applySettings(stl::StringView title,
@@ -423,7 +543,15 @@ void ChatApp::applySettings(stl::StringView title,
 }
 
 void ChatApp::seedDemo() {
-  store_.clearMessages(0);
+  // Demo/screenshot data must never append to a user's chats: clear every
+  // conversation first, then work on the fresh store's own chats.
+  while (store_.count() > 1) {
+    store_.deleteChat(store_.count() - 1);
+  }
+  store_.deleteChat(0);
+  store_.setModel(chat::ChatStore::defaultModel());
+  store_.setSystemPrompt(stl::StringView());
+
   store_.renameChat(0, stl::StringView(u8"TCP vs UDP"));
 
   store_.addMessage(
@@ -450,12 +578,13 @@ void ChatApp::seedDemo() {
           u8"видео и QUIC, где приложение само решает, что делать с потерей."));
 
   store_.createChat();
-  store_.renameChat(1, stl::StringView(u8"План рефакторинга"));
+  const u32 demoSecond = store_.active();
+  store_.renameChat(demoSecond, stl::StringView(u8"План рефакторинга"));
   store_.addMessage(
-      1, chat::Role::User,
+      demoSecond, chat::Role::User,
       stl::StringView(u8"Предложи план рефакторинга модуля на 1200 строк."));
   chat::Message *answer2 =
-      store_.addMessage(1, chat::Role::Assistant, stl::StringView(u8""));
+      store_.addMessage(demoSecond, chat::Role::Assistant, stl::StringView(u8""));
   store_.appendReasoning(
       answer2,
       stl::StringView(

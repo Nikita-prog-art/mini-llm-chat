@@ -203,11 +203,17 @@ namespace {
         int listenFd;
         Buffer response;
         size_t piece;
+        bool hangBeforeResponse;
+        bool holdAfterResponse;
+        bool peerClosed = false;
 
-        ServerRun(int fd, StringView bytes, size_t pieceSize)
+        ServerRun(int fd, StringView bytes, size_t pieceSize,
+                  bool hang = false, bool hold = false)
             : listenFd(fd)
             , response(bytes)
-            , piece(pieceSize ? pieceSize : 1) {
+            , piece(pieceSize ? pieceSize : 1)
+            , hangBeforeResponse(hang)
+            , holdAfterResponse(hold) {
         }
 
         int acceptWithin(u64 deadline) {
@@ -278,6 +284,27 @@ namespace {
             }
         }
 
+        void waitForPeerClose(int fd, u64 deadline) {
+            while (monotonicNowUs() < deadline) {
+                StdPollFD pfd{fd, stdPollIn, 0};
+                const int ready = stdPoll(&pfd, 1, 10);
+
+                if (ready > 0) {
+                    // Windows WSAPoll may wake with only HUP/ERR rather than
+                    // POLLIN on a graceful close; any readiness gets a recv.
+                    u8 byte = 0;
+                    const ssize_t got = stdRecv(fd, &byte, 1, 0);
+
+                    if (got == 0 ||
+                        (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK &&
+                         errno != EINTR)) {
+                        peerClosed = true;
+                        return;
+                    }
+                }
+            }
+        }
+
         void run() override {
             const u64 deadline = monotonicNowUs() + 5000000;
             const int fd = acceptWithin(deadline);
@@ -287,7 +314,19 @@ namespace {
             }
 
             readRequest(fd, deadline);
+
+            if (hangBeforeResponse) {
+                waitForPeerClose(fd, deadline);
+                stdClose(fd);
+                return;
+            }
+
             sendResponse(fd, deadline);
+
+            if (holdAfterResponse) {
+                waitForPeerClose(fd, deadline);
+            }
+
             stdClose(fd);
         }
     };
@@ -307,16 +346,28 @@ namespace {
         ServerRun runnable;
         Thread* thread;
 
-        RunningServer(StringView response, size_t piece)
+        bool joined = false;
+
+        RunningServer(StringView response, size_t piece,
+                      bool hangBeforeResponse = false,
+                      bool holdAfterResponse = false)
             : listener(listenOnce())
             , pool(ObjPool::fromMemory())
-            , runnable(listener.fd, response, piece)
+            , runnable(listener.fd, response, piece, hangBeforeResponse,
+                       holdAfterResponse)
             , thread(nullptr) {
             thread = Thread::create(pool.mutPtr(), runnable);
         }
 
+        void finish() {
+            if (!joined) {
+                thread->join();
+                joined = true;
+            }
+        }
+
         ~RunningServer() {
-            thread->join();
+            finish();
             stdClose(listener.fd);
         }
 
@@ -835,5 +886,136 @@ STD_TEST_SUITE(LlmHttp) {
         STD_INSIST(sink.errorCount == 1);
         STD_INSIST(sink.bodyCount == 0);
         STD_INSIST(StringView(sink.error) == u8"nope");
+    }
+
+    STD_TEST(CancelThenImmediateSecondRequestIsIsolated) {
+        RunningServer hanging(StringView(), 4, true);
+        RunningServer good(StringView(u8"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world"), 4);
+        Buffer hangUrl = makeUrl(hanging.port());
+        Buffer goodUrl = makeUrl(good.port());
+
+        Runtime rt;
+        HttpRequest* http = HttpRequest::create(rt.pool.mutPtr(), rt.exec);
+        Buffer error;
+
+        BodySink first;
+
+        STD_INSIST(http->start(u8"GET", StringView(hangUrl), u8"/hang",
+                               StringView(), error, first));
+        sleepMs(30);
+        http->cancel();
+        STD_INSIST(!http->active());
+
+        // Start the second request at once, while the first fiber may still be
+        // parked in the reactor.
+        BodySink second;
+
+        STD_INSIST(http->start(u8"GET", StringView(goodUrl), u8"/ok",
+                               StringView(), error, second));
+
+        const u64 deadline = monotonicNowUs() + 3000000;
+
+        while (second.doneCount == 0 && monotonicNowUs() < deadline) {
+            sleepMs(2);
+        }
+
+        STD_INSIST(second.doneCount == 1);
+        STD_INSIST(second.status == 200);
+        STD_INSIST(second.view() == StringView(u8"hello world"));
+        STD_INSIST(first.doneCount == 0);
+        STD_INSIST(first.body.empty());
+        STD_INSIST(!http->active());
+
+        hanging.finish();
+        STD_INSIST(hanging.runnable.peerClosed);
+    }
+
+    STD_TEST(ChatDoneCancelsUnderlyingConnection) {
+        Buffer body;
+
+        appendText(body, u8"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n");
+        appendText(body, u8"data: [DONE]\n\n");
+
+        Buffer response = jsonResponse(u8"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream", StringView(body));
+        RunningServer server(StringView(response), 13, false, true);
+        Buffer url = makeUrl(server.port());
+
+        WireMessage message{StringView(u8"user"), StringView(u8"hi")};
+        Runtime rt;
+        ChatClient client(rt.pool.mutPtr(), rt.exec);
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(url), u8"m", StringView(), &message, 1, error));
+
+        LiveChatSink sink;
+
+        STD_INSIST(pumpChatUntilDone(client, sink, 5000));
+        STD_INSIST(sink.errorCount == 0);
+        STD_INSIST(sink.finishedCount == 1);
+        STD_INSIST(StringView(sink.content) == u8"hi");
+
+        // The server deliberately keeps the TCP connection open after [DONE];
+        // the client must cancel its HTTP fiber so the peer sees the close.
+        server.finish();
+        STD_INSIST(server.runnable.peerClosed);
+    }
+
+    STD_TEST(ChatCompletesBeforeBindReplaysAnswer) {
+        Buffer body;
+
+        appendText(body, u8"data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n");
+        appendText(body, u8"data: [DONE]\n\n");
+
+        Buffer response = jsonResponse(u8"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream", StringView(body));
+        RunningServer server(StringView(response), 13);
+        Buffer url = makeUrl(server.port());
+
+        WireMessage message{StringView(u8"user"), StringView(u8"hi")};
+        Runtime rt;
+        ChatClient client(rt.pool.mutPtr(), rt.exec);
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(url), u8"m", StringView(), &message, 1, error));
+
+        const u64 deadline = monotonicNowUs() + 3000000;
+
+        while (client.active() && monotonicNowUs() < deadline) {
+            sleepMs(2);
+        }
+        STD_INSIST(!client.active());
+
+        LiveChatSink sink;
+
+        client.bind(sink);
+        STD_INSIST(sink.errorCount == 0);
+        STD_INSIST(sink.finishedCount == 1);
+        STD_INSIST(StringView(sink.content) == u8"late");
+    }
+
+    STD_TEST(ModelsCompletesBeforeBindReplaysBody) {
+        const StringView body = u8"{\"data\":[{\"id\":\"late-model\"}]}";
+        Buffer response = jsonResponse(u8"HTTP/1.1 200 OK", body);
+        RunningServer server(StringView(response), 5);
+        Buffer url = makeUrl(server.port());
+
+        Runtime rt;
+        ModelsClient client(rt.pool.mutPtr(), rt.exec);
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(url), error));
+
+        const u64 deadline = monotonicNowUs() + 3000000;
+
+        while (client.active() && monotonicNowUs() < deadline) {
+            sleepMs(2);
+        }
+        STD_INSIST(!client.active());
+
+        TestModelsSink sink;
+
+        client.bind(sink);
+        STD_INSIST(sink.errorCount == 0);
+        STD_INSIST(sink.bodyCount == 1);
+        STD_INSIST(StringView(sink.body) == body);
     }
 }

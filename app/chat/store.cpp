@@ -2,12 +2,15 @@
 
 #include <mol/text/text.h>
 
+#include <std/sys/plat.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
 #include <direct.h>
+#include <windows.h>
 #else
 #include <sys/stat.h>
 #endif
@@ -118,6 +121,20 @@ stl::Buffer joined(stl::StringView base, stl::StringView tail) {
   out.append(tail.data(), tail.length());
 
   return out;
+}
+
+bool finiteNumber(double value) noexcept {
+  return value == value && value <= 1.7976931348623157e308 &&
+         value >= -1.7976931348623157e308;
+}
+
+bool isU64Number(double value) noexcept {
+  return finiteNumber(value) && value >= 0.0 &&
+         value < 18446744073709551616.0;
+}
+
+bool isU32Number(double value) noexcept {
+  return finiteNumber(value) && value >= 0.0 && value < 4294967296.0;
 }
 } // namespace
 
@@ -238,6 +255,10 @@ void ChatStore::deleteChat(u32 index) {
     return;
   }
 
+  if (index < active_) {
+    --active_;
+  }
+
   for (size_t i = index; i + 1 < chats_.length(); ++i) {
     chats_.mut(i) = chats_[i + 1];
   }
@@ -327,6 +348,17 @@ void ChatStore::clearMessages(u32 chatIndex) {
 
   conversation->messages.clear();
   conversation->title = stl::Buffer(u8"New chat");
+  bump();
+}
+
+void ChatStore::removeLastMessage(u32 chatIndex) {
+  Conversation *conversation = at(chatIndex);
+
+  if (conversation == nullptr || conversation->messages.empty()) {
+    return;
+  }
+
+  conversation->messages.popBack();
   bump();
 }
 
@@ -508,7 +540,7 @@ bool ChatStore::load(stl::StringView path) {
       if (JsonNode const *activity =
               entry->member(stl::StringView(u8"last_activity"));
           activity != nullptr && activity->type() == JsonType::Number &&
-          activity->number() >= 0.0) {
+          isU64Number(activity->number())) {
         conversation->lastActivity = static_cast<u64>(activity->number());
 
         if (conversation->lastActivity > activity_) {
@@ -560,7 +592,7 @@ bool ChatStore::load(stl::StringView path) {
     if (active != nullptr && active->type() == JsonType::Number) {
       const double index = active->number();
 
-      active_ = index < 0.0 ? 0 : static_cast<u32>(index);
+      active_ = isU32Number(index) ? static_cast<u32>(index) : 0;
 
       if (active_ >= chats_.length()) {
         active_ = static_cast<u32>(chats_.length() - 1);
@@ -575,7 +607,7 @@ bool ChatStore::load(stl::StringView path) {
 }
 
 void ChatStore::serialize(stl::Buffer &out) const {
-  char number[32];
+  char number[64];
 
   appendLiteral(out, "{\"version\":1,\"model\":");
   jsonAppendString(out, stl::StringView(model_));
@@ -585,7 +617,10 @@ void ChatStore::serialize(stl::Buffer &out) const {
   const int activeLength =
       snprintf(number, sizeof(number), ",\"active\":%u,\"chats\":[", active_);
 
-  out.append(number, static_cast<size_t>(activeLength > 0 ? activeLength : 0));
+  if (activeLength > 0 &&
+      static_cast<size_t>(activeLength) < sizeof(number)) {
+    out.append(number, static_cast<size_t>(activeLength));
+  }
 
   for (size_t i = 0; i < chats_.length(); ++i) {
     Conversation const *conversation = chats_[i];
@@ -601,7 +636,10 @@ void ChatStore::serialize(stl::Buffer &out) const {
         number, sizeof(number), ",\"last_activity\":%llu",
         static_cast<unsigned long long>(conversation->lastActivity));
 
-    out.append(number, static_cast<size_t>(activityLength > 0 ? activityLength : 0));
+    if (activityLength > 0 &&
+        static_cast<size_t>(activityLength) < sizeof(number)) {
+      out.append(number, static_cast<size_t>(activityLength));
+    }
     appendLiteral(out, ",\"messages\":[");
 
     for (size_t m = 0; m < conversation->messages.length(); ++m) {
@@ -655,16 +693,49 @@ bool ChatStore::save(stl::StringView path) const {
   }
 
   const size_t written = fwrite(bytes.data(), 1, bytes.used(), file);
+  bool ok = written == bytes.used();
 
-  if (fclose(file) != 0 || written != bytes.used()) {
+  if (ok && fflush(file) != 0) {
+    ok = false;
+  }
+  if (ok) {
+#ifdef _WIN32
+    const int fd = _fileno(file);
+#else
+    const int fd = fileno(file);
+#endif
+    if (fd < 0 || stl::stdFsync(fd) != 0) {
+      ok = false;
+    }
+  }
+  if (fclose(file) != 0) {
+    ok = false;
+  }
+  if (!ok) {
     remove(reinterpret_cast<const char *>(temporary.data()));
     return false;
   }
 
-  remove(reinterpret_cast<const char *>(pathZ.data()));
+#ifdef _WIN32
+  // MoveFileEx replaces an existing target as one operation, unlike
+  // remove()+rename(), and writes through before returning.
+  const bool moved =
+      MoveFileExA(reinterpret_cast<const char *>(temporary.data()),
+                  reinterpret_cast<const char *>(pathZ.data()),
+                  MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+  // rename() atomically replaces the target; removing it first opens a window
+  // where a crash loses the previous state.
+  const bool moved =
+      rename(reinterpret_cast<const char *>(temporary.data()),
+             reinterpret_cast<const char *>(pathZ.data())) == 0;
+#endif
 
-  return rename(reinterpret_cast<const char *>(temporary.data()),
-                reinterpret_cast<const char *>(pathZ.data())) == 0;
+  if (!moved) {
+    remove(reinterpret_cast<const char *>(temporary.data()));
+  }
+
+  return moved;
 }
 
 u64 ChatStore::revision() const noexcept { return revision_; }

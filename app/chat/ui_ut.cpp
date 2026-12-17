@@ -55,7 +55,7 @@ struct FakeActions : chatui::AppActions {
   }
 
   void toggleSettings() override { settingsOpen = !settingsOpen; }
-  void clearChat() override {}
+  void clearChat() override { doc.clearMessages(doc.active()); }
   void submit() override { ++submits; }
   void stop() override { ++stops; }
   void applySettings(stl::StringView title, stl::StringView prompt) override {
@@ -134,6 +134,57 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(harness.ui->main()->messages()->childCount() == 2);
     STD_INSIST(harness.ui->main()->messages()->bounds().w > 500.0f);
     STD_INSIST(harness.ui->sidebar()->bounds().w == chatui::sidebarWidth);
+  }
+
+  STD_TEST(StructuralSyncReusesNodesAndHeaderText) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"hello"));
+    harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"world"));
+    harness.sync();
+    harness.arrange(1000.0f, 700.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *first = static_cast<chatui::MessageView *>(list->child(0));
+    auto *second = static_cast<chatui::MessageView *>(list->child(1));
+    auto *firstRow = harness.ui->sidebar()->chatRow(0);
+    auto *titleLabel = static_cast<cx::Label *>(harness.ui->main()->child(0));
+
+    STD_INSIST(first != nullptr);
+    STD_INSIST(second != nullptr);
+    STD_INSIST(firstRow != nullptr);
+    STD_INSIST(!titleLabel->Text().empty());
+
+    // Another structural change reuses the attached message views and rows.
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"again"));
+    harness.sync();
+    harness.arrange(1000.0f, 700.0f);
+
+    STD_INSIST(list->childCount() == 3);
+    STD_INSIST(static_cast<chatui::MessageView *>(list->child(0)) == first);
+    STD_INSIST(static_cast<chatui::MessageView *>(list->child(1)) == second);
+    STD_INSIST(harness.ui->sidebar()->chatRow(0) == firstRow);
+
+    // Arranging again with the same width must not intern a new title copy.
+    const u8 *titleData = titleLabel->Text().data();
+    const u32 titleLength = titleLabel->Text().length();
+
+    harness.arrange(1000.0f, 700.0f);
+    STD_INSIST(titleLabel->Text().data() == titleData);
+    STD_INSIST(titleLabel->Text().length() == titleLength);
+
+    // Switching chats recycles the old bubbles from the spare list.
+    harness.store.createChat();
+    harness.sync();
+    harness.arrange(1000.0f, 700.0f);
+    STD_INSIST(list->childCount() == 0);
+    STD_INSIST(harness.ui->sidebar()->chatRow(0) == firstRow);
+
+    harness.store.deleteChat(harness.store.active());
+    harness.sync();
+    harness.arrange(1000.0f, 700.0f);
+    STD_INSIST(list->childCount() == 3);
+    STD_INSIST(static_cast<chatui::MessageView *>(list->child(0)) == first);
   }
 
   // The root is the only view that covers the whole window: without its
@@ -1007,6 +1058,73 @@ STD_TEST_SUITE(ChatUi) {
     mouse(cx::EventType::MouseUp, cx::MouseButton::Left, clearItem.center());
     STD_INSIST(!menu->isOpen());
     STD_INSIST(!list->hasSelection());
+  }
+
+  STD_TEST(ClickOutsideContextMenuOnlyDismissesIt) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"hello there"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::MessageView *view =
+        static_cast<chatui::MessageView *>(
+            harness.ui->main()->messages()->child(0));
+    const cx::Rect box = view->textView()->windowBounds();
+    const cx::Point point{box.x + 8.0f, box.y + 5.0f};
+
+    const auto mouse = [&](cx::EventType type, cx::MouseButton button,
+                           cx::Point at) {
+      cx::Event event;
+      event.type = type;
+      event.button = button;
+      event.pos = at;
+      return harness.root.handle(event);
+    };
+
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right, point));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Right, point);
+
+    chatui::ContextMenu *menu = harness.ui->contextMenu();
+
+    STD_INSIST(menu->isOpen());
+
+    // A click on the sidebar button behind the overlay only closes the menu.
+    cx::Button *newChat = harness.ui->sidebar()->newChatButton();
+    const cx::Rect button = newChat->windowBounds();
+    const cx::Point outside{button.x + button.w * 0.5f,
+                            button.y + button.h * 0.5f};
+
+    STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left, outside));
+    mouse(cx::EventType::MouseUp, cx::MouseButton::Left, outside);
+
+    STD_INSIST(!menu->isOpen());
+    STD_INSIST(harness.actions.newChats == 0);
+  }
+
+  STD_TEST(SettingsClearReloadsFields) {
+    Harness harness;
+
+    harness.store.renameChat(0, StringView(u8"Old title"));
+    harness.store.setSystemPrompt(StringView(u8"keep this prompt"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    harness.actions.settingsOpen = true;
+    harness.ui->main()->sync(harness.store, true);
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::SettingsPane *settings = harness.ui->main()->settings();
+
+    STD_INSIST(StringView(settings->titleField()->Value()) ==
+               StringView(u8"Old title"));
+
+    harness.click(settings->clearButton());
+
+    STD_INSIST(StringView(settings->titleField()->Value()) ==
+               StringView(u8"New chat"));
+    STD_INSIST(StringView(settings->systemPromptField()->Value()) ==
+               StringView(u8"keep this prompt"));
   }
 
   STD_TEST(TripleClickSelectsTheParagraph) {

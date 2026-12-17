@@ -119,6 +119,20 @@ STD_TEST_SUITE(ChatStore) {
     STD_INSIST(store.activeConversation()->messages.empty());
   }
 
+  STD_TEST(DeletingAConversationBeforeActiveKeepsTheSameAnswer) {
+    chat::ChatStore store;
+
+    store.createChat();
+    store.createChat();
+    store.selectChat(1);
+    chat::Conversation *selected = store.activeConversation();
+
+    store.deleteChat(0);
+    STD_INSIST(store.count() == 2);
+    STD_INSIST(store.active() == 0);
+    STD_INSIST(store.activeConversation() == selected);
+  }
+
   STD_TEST(RenameRejectsEmptyTitle) {
     chat::ChatStore store;
 
@@ -210,6 +224,69 @@ STD_TEST_SUITE(ChatStore) {
     STD_INSIST(loaded.at(1)->lastActivity > loaded.at(0)->lastActivity);
 
     remove(".tmp/store_ut.json");
+  }
+
+  STD_TEST(LoadRejectsOutOfRangeNumbers) {
+    const stl::StringView path(u8".tmp/store_ut_out_of_range.json");
+    FILE *file = fopen(".tmp/store_ut_out_of_range.json", "wb");
+
+    STD_INSIST(file != nullptr);
+    fputs("{\"version\":1,\"model\":\"m\",\"system_prompt\":\"\","
+          "\"active\":1e300,\"chats\":[{\"title\":\"a\","
+          "\"last_activity\":1e300,\"messages\":[]},{\"title\":\"b\","
+          "\"messages\":[]}]}",
+          file);
+    fclose(file);
+
+    chat::ChatStore store;
+
+    STD_INSIST(store.load(path));
+    STD_INSIST(store.active() == 0);
+    STD_INSIST(store.count() == 2);
+    // Invalid numbers are ignored, not cast into huge wrapped ids.
+    STD_INSIST(store.at(0)->lastActivity <= 3);
+
+    remove(".tmp/store_ut_out_of_range.json");
+  }
+
+  STD_TEST(SerializesMaxLastActivityWithoutOverflow) {
+    chat::ChatStore store;
+
+    store.at(0)->lastActivity = ~0ull;
+
+    stl::Buffer out;
+
+    store.serialize(out);
+    STD_INSIST(StringView(out).search(
+                   u8"\"last_activity\":18446744073709551615") != nullptr);
+  }
+
+  STD_TEST(SaveReplacesExistingFileAndLeavesNoTemp) {
+    const stl::StringView path(u8".tmp/store_ut_replace.json");
+    FILE *file = fopen(".tmp/store_ut_replace.json", "wb");
+
+    STD_INSIST(file != nullptr);
+    fputs("old state", file);
+    fclose(file);
+
+    chat::ChatStore store;
+
+    store.setModel(StringView(u8"replacement-model"));
+    STD_INSIST(store.save(path));
+
+    FILE *saved = fopen(".tmp/store_ut_replace.json", "rb");
+
+    STD_INSIST(saved != nullptr);
+    char bytes[512];
+    const size_t got = fread(bytes, 1, sizeof(bytes), saved);
+
+    fclose(saved);
+    STD_INSIST(got > 16);
+    STD_INSIST(StringView(reinterpret_cast<const u8 *>(bytes), got)
+                   .search(u8"replacement-model") != nullptr);
+    STD_INSIST(fopen(".tmp/store_ut_replace.json.tmp", "rb") == nullptr);
+
+    remove(".tmp/store_ut_replace.json");
   }
 
   STD_TEST(LoadMissingFileFails) {

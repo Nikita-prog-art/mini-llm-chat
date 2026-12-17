@@ -123,6 +123,7 @@ class ChatButton : public cx::Button {
 public:
   ChatButton(AppActions *app, chat::Conversation *conversation);
 
+  void setConversation(chat::Conversation *conversation);
   chat::Conversation *conversation() const noexcept;
 
   void paint(cx::DrawList &out) const override;
@@ -142,6 +143,7 @@ class DeleteChatButton : public cx::Button {
 public:
   DeleteChatButton(AppActions *app, chat::Conversation *conversation);
 
+  void setConversation(chat::Conversation *conversation);
   void paint(cx::DrawList &out) const override;
   cx::Size measureContent(cx::Constraints constraints) const override;
 
@@ -156,6 +158,7 @@ class ModelButton : public cx::Button {
 public:
   ModelButton(AppActions *app, stl::StringView model);
 
+  void setModel(stl::StringView model);
   void paint(cx::DrawList &out) const override;
   cx::Size measureContent(cx::Constraints constraints) const override;
 
@@ -257,6 +260,10 @@ public:
   void build(cx::ViewRoot &root, AppActions *app,
              chat::Conversation *conversation);
 
+  // Reuses a built row for another conversation.
+  void bind(cx::ViewRoot &root, AppActions *app,
+            chat::Conversation *conversation);
+
   ChatButton *titleButton() const noexcept;
   DeleteChatButton *deleteButton() const noexcept;
 
@@ -288,10 +295,6 @@ public:
 
   void setStatus(stl::StringView text);
 
-  // Text a label points at is interned in the tree's pool, because the label
-  // holds a view and sync() builds the text on the spot.
-  stl::StringView interned(stl::StringView text) const;
-
   cx::Button *newChatButton() const noexcept;
   ChatRow *chatRow(size_t index) const noexcept;
   ModelButton *modelButton(size_t index) const noexcept;
@@ -304,9 +307,6 @@ protected:
   void arrangeContent(cx::Rect content) override;
 
 private:
-  void clearList();
-  void appendRow(cx::View *row);
-
   AppActions *app_ = nullptr;
   cx::ViewRoot *root_ = nullptr;
   cx::Scroll *list_ = nullptr;
@@ -316,6 +316,10 @@ private:
   stl::Vector<stl::StringView> models_{};
   stl::Vector<ChatRow *> rows_{};
   stl::Vector<ModelButton *> modelButtons_{};
+  stl::Vector<ChatRow *> spareRows_{};
+  stl::Vector<ModelButton *> spareModels_{};
+  CaptionLabel *historyCaption_ = nullptr;
+  CaptionLabel *modelsCaption_ = nullptr;
   size_t modelsShown_ = 0;
   stl::Buffer status_{};
   u64 syncedRevision_ = 0;
@@ -331,6 +335,10 @@ public:
   ~MessageView() override;
 
   void build(cx::ViewRoot &root, chat::Message *message);
+
+  // Reuses a built bubble for another message instead of allocating a fresh
+  // view tree on every structural sync.
+  void bind(cx::ViewRoot &root, chat::Message *message);
 
   chat::Message *message() const noexcept;
 
@@ -444,7 +452,6 @@ protected:
   void paint(cx::DrawList &out) const override;
 
 private:
-  void clearChildren();
   void collectSelectable(stl::Vector<SelectableTextTarget> &out) const;
   bool selectionMouseDown(cx::Event const &event);
   bool selectionMouseMove(cx::Event const &event);
@@ -459,6 +466,7 @@ private:
 
   cx::ViewRoot *root_ = nullptr;
   MessageView *live_ = nullptr;
+  stl::Vector<MessageView *> spare_;
   bool streaming_ = false;
   cx::View *selectionAnchorView_ = nullptr;
   cx::View *selectionFocusView_ = nullptr;
@@ -586,9 +594,6 @@ protected:
 
 private:
   void submit();
-  // The label holds a view, so text built during a frame is interned in the
-  // tree's pool before it is handed over.
-  stl::StringView interned(stl::StringView text) const;
   void applyHeaderText();
 
   AppActions *app_ = nullptr;
@@ -600,6 +605,15 @@ private:
   stl::Buffer titleText_{};
   stl::Buffer modelText_{};
   stl::Buffer statusText_{};
+  stl::Buffer titleShown_{};
+  stl::Buffer modelShown_{};
+  stl::Buffer statusShown_{};
+  bool titleDirty_ = true;
+  bool modelDirty_ = true;
+  bool statusDirty_ = true;
+  cx::f32 titleFittedWidth_ = -1.0f;
+  cx::f32 modelFittedWidth_ = -1.0f;
+  cx::f32 statusFittedWidth_ = -1.0f;
   cx::f32 titleWidth_ = 0.0f;
   cx::f32 modelWidth_ = 0.0f;
   cx::f32 statusWidth_ = 0.0f;

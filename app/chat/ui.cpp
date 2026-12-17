@@ -82,18 +82,22 @@ void paintLine(cx::DrawList &out, cx::Rect box, stl::StringView text,
 }
 
 // Width of `text` at `size`, capped to `maxWidth` with an ellipsis on a
-// cluster boundary. Labels do not shape a second time on paint, so a value
-// that is too long is cut before it is handed to a label.
-stl::Buffer fitText(stl::StringView text, f32 size, f32 maxWidth) {
+// cluster boundary, written into a reusable buffer. The caller keeps that
+// buffer alive as long as the label points at its StringView.
+void fitText(stl::Buffer &out, stl::StringView text, f32 size, f32 maxWidth) {
+  out.reset();
+
   if (maxWidth <= 8.0f || text.empty()) {
-    return stl::Buffer();
+    return;
   }
 
   cx::TextBackend &backend = cx::bricksTextBackend();
   const cx::TextStyle style{size};
 
   if (backend.shape(text, style).width <= maxWidth) {
-    return stl::Buffer(text);
+    out.append(text.data(), text.length());
+
+    return;
   }
 
   for (u32 bytes = static_cast<u32>(text.length()); bytes > 1; --bytes) {
@@ -111,15 +115,13 @@ stl::Buffer fitText(stl::StringView text, f32 size, f32 maxWidth) {
     candidate.append(u8"\xE2\x80\xA6", 3);
 
     if (backend.shape(stl::StringView(candidate), style).width <= maxWidth) {
-      return candidate;
+      out.append(candidate.data(), candidate.used());
+
+      return;
     }
   }
 
-  stl::Buffer out;
-
   out.append(u8"\xE2\x80\xA6", 3);
-
-  return out;
 }
 
 // Sidebar-width label: a long title is cut on an editing-cluster boundary and
@@ -285,6 +287,19 @@ ChatButton::ChatButton(AppActions *app, chat::Conversation *conversation)
   setClick(cx::actionOf(this, &ChatButton::click));
 }
 
+void ChatButton::setConversation(chat::Conversation *conversation) {
+  conversation_ = conversation;
+  // The button's label points into label_: drop it before replacing the
+  // buffer so setLabel() never compares through freed memory.
+  setLabel(stl::StringView());
+  label_ = shortenLabel(conversation != nullptr
+                            ? stl::StringView(conversation->title)
+                            : stl::StringView(u8"New chat"),
+                        22);
+  setLabel(stl::StringView(label_));
+  invalidate();
+}
+
 chat::Conversation *ChatButton::conversation() const noexcept {
   return conversation_;
 }
@@ -318,6 +333,11 @@ void ChatButton::click() {
   if (app_ != nullptr && conversation_ != nullptr) {
     app_->selectChat(conversation_);
   }
+}
+
+void DeleteChatButton::setConversation(chat::Conversation *conversation) {
+  conversation_ = conversation;
+  invalidate();
 }
 
 DeleteChatButton::DeleteChatButton(AppActions *app,
@@ -365,6 +385,14 @@ ModelButton::ModelButton(AppActions *app, stl::StringView model)
   setLabel(stl::StringView(model_));
   setAlign(cx::TextAlign::Start);
   setClick(cx::actionOf(this, &ModelButton::click));
+}
+
+void ModelButton::setModel(stl::StringView model) {
+  // Same lifetime rule as ChatButton: clear the view before replacing model_.
+  setLabel(stl::StringView());
+  model_ = stl::Buffer(model);
+  setLabel(stl::StringView(model_));
+  invalidate();
 }
 
 void ModelButton::click() {
@@ -639,6 +667,18 @@ void ChatRow::build(cx::ViewRoot &root, AppActions *app,
   addChild(remove_);
 }
 
+void ChatRow::bind(cx::ViewRoot &root, AppActions *app,
+                   chat::Conversation *conversation) {
+  if (title_ == nullptr || remove_ == nullptr) {
+    build(root, app, conversation);
+    return;
+  }
+
+  title_->setConversation(conversation);
+  remove_->setConversation(conversation);
+  invalidate();
+}
+
 ChatButton *ChatRow::titleButton() const noexcept { return title_; }
 
 DeleteChatButton *ChatRow::deleteButton() const noexcept { return remove_; }
@@ -688,33 +728,22 @@ void Sidebar::build(cx::ViewRoot &root, AppActions *app) {
 
   list_ = root.make<SidebarList>();
 
+  historyCaption_ = root.make<CaptionLabel>(12.0f);
+  historyCaption_->setText(cx::StringView(u8"Today"));
+  historyCaption_->setInset(12.0f);
+  setMutedLabel(historyCaption_);
+
+  modelsCaption_ = root.make<CaptionLabel>(12.0f);
+  modelsCaption_->setText(cx::StringView(u8"Models"));
+  modelsCaption_->setInset(12.0f);
+  setMutedLabel(modelsCaption_);
+
   settings_ = root.make<SettingsButton>(app);
 
   addChild(brand);
   addChild(newChat_);
   addChild(list_);
   addChild(settings_);
-}
-
-void Sidebar::clearList() {
-  if (list_ == nullptr) {
-    return;
-  }
-
-  while (list_->childCount() > 0) {
-    list_->removeChild(list_->child(0));
-  }
-
-  rows_.clear();
-  modelButtons_.clear();
-}
-
-void Sidebar::appendRow(cx::View *row) {
-  if (row == nullptr || list_ == nullptr) {
-    return;
-  }
-
-  list_->addChild(row);
 }
 
 void Sidebar::setModels(stl::StringView const *models, size_t count) {
@@ -735,10 +764,6 @@ void Sidebar::setStatus(stl::StringView text) {
   status_ = stl::Buffer(text);
 }
 
-stl::StringView Sidebar::interned(stl::StringView text) const {
-  return root_ != nullptr ? root_->intern(text) : stl::StringView();
-}
-
 cx::Button *Sidebar::newChatButton() const noexcept { return newChat_; }
 
 ChatRow *Sidebar::chatRow(size_t index) const noexcept {
@@ -752,7 +777,8 @@ ModelButton *Sidebar::modelButton(size_t index) const noexcept {
 cx::Button *Sidebar::settingsButton() const noexcept { return settings_; }
 
 void Sidebar::sync() {
-  if (app_ == nullptr || root_ == nullptr || list_ == nullptr) {
+  if (app_ == nullptr || root_ == nullptr || list_ == nullptr ||
+      historyCaption_ == nullptr || modelsCaption_ == nullptr) {
     return;
   }
 
@@ -763,14 +789,12 @@ void Sidebar::sync() {
   }
   syncedRevision_ = revision;
 
-  clearList();
-
-  auto *historyCaption = root_->make<CaptionLabel>(12.0f);
-
-  historyCaption->setText(cx::StringView(u8"Today"));
-  historyCaption->setInset(12.0f);
-  setMutedLabel(historyCaption);
-  appendRow(historyCaption);
+  // Detach the current rows without destroying them; the lists below reuse
+  // those views (or the spare lists) instead of allocating a fresh sidebar
+  // for every structural change.
+  while (list_->childCount() > 0) {
+    list_->removeChild(list_->child(0));
+  }
 
   stl::Vector<chat::Conversation *> ordered{};
 
@@ -795,28 +819,60 @@ void Sidebar::sync() {
     ordered.mut(j) = key;
   }
 
-  for (u32 i = 0; i < ordered.length(); ++i) {
-    chat::Conversation *conversation = ordered[i];
-
-    auto *row = root_->make<ChatRow>();
-
-    row->build(*root_, app_, conversation);
-    appendRow(row);
-    rows_.pushBack(row);
+  while (rows_.length() > ordered.length()) {
+    spareRows_.pushBack(rows_.back());
+    rows_.popBack();
   }
 
-  auto *modelsCaption = root_->make<CaptionLabel>(12.0f);
+  for (size_t i = 0; i < ordered.length(); ++i) {
+    ChatRow *row = nullptr;
 
-  modelsCaption->setText(cx::StringView(u8"Models"));
-  modelsCaption->setInset(12.0f);
-  setMutedLabel(modelsCaption);
-  appendRow(modelsCaption);
+    if (i < rows_.length()) {
+      row = rows_[i];
+    } else if (!spareRows_.empty()) {
+      row = spareRows_.back();
+      spareRows_.popBack();
+      rows_.pushBack(row);
+    } else {
+      row = root_->make<ChatRow>();
+      rows_.pushBack(row);
+    }
+
+    row->bind(*root_, app_, ordered[i]);
+  }
+
+  while (modelButtons_.length() > models_.length()) {
+    spareModels_.pushBack(modelButtons_.back());
+    modelButtons_.popBack();
+  }
 
   for (size_t i = 0; i < models_.length(); ++i) {
-    auto *button = root_->make<ModelButton>(app_, models_[i]);
+    ModelButton *button = nullptr;
 
-    appendRow(button);
-    modelButtons_.pushBack(button);
+    if (i < modelButtons_.length()) {
+      button = modelButtons_[i];
+    } else if (!spareModels_.empty()) {
+      button = spareModels_.back();
+      spareModels_.popBack();
+      modelButtons_.pushBack(button);
+    } else {
+      button = root_->make<ModelButton>(app_, models_[i]);
+      modelButtons_.pushBack(button);
+    }
+
+    button->setModel(models_[i]);
+  }
+
+  list_->addChild(historyCaption_);
+
+  for (size_t i = 0; i < rows_.length(); ++i) {
+    list_->addChild(rows_[i]);
+  }
+
+  list_->addChild(modelsCaption_);
+
+  for (size_t i = 0; i < modelButtons_.length(); ++i) {
+    list_->addChild(modelButtons_[i]);
   }
 
   invalidate();
@@ -897,6 +953,23 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   addChild(reasoning_);
   addChild(text_);
   addChild(markdownView_);
+
+  refresh();
+}
+
+void MessageView::bind(cx::ViewRoot &root, chat::Message *message) {
+  if (text_ == nullptr) {
+    build(root, message);
+    return;
+  }
+
+  message_ = message;
+  user_ = message != nullptr && message->role == chat::Role::User;
+  system_ = message != nullptr && message->role == chat::Role::System;
+
+  if (text_ != nullptr) {
+    text_->setMuted(system_);
+  }
 
   refresh();
 }
@@ -1210,52 +1283,60 @@ MessageList::~MessageList() = default;
 
 void MessageList::build(cx::ViewRoot &root) { root_ = &root; }
 
-void MessageList::clearChildren() {
-  clearSelection();
-
-  while (childCount() > 0) {
-    removeChild(child(0));
+void MessageList::sync(chat::ChatStore &store) {
+  if (root_ == nullptr) {
+    return;
   }
 
+  (void)clearSelection();
   live_ = nullptr;
   lastClickValid_ = false;
   lastClickView_ = nullptr;
   clickCount_ = 1;
   baseAnchorView_ = nullptr;
   baseFocusView_ = nullptr;
-}
-
-void MessageList::sync(chat::ChatStore &store) {
-  if (root_ == nullptr) {
-    return;
-  }
-
-  clearChildren();
 
   chat::Conversation const *conversation = store.activeConversation();
+  const size_t count =
+      conversation != nullptr ? conversation->messages.length() : 0;
 
-  if (conversation == nullptr) {
-    return;
+  // Keep the message views that are already attached and reuse detached ones
+  // from the spare list; a structural sync must not grow the root pool by a
+  // whole transcript.
+  while (childCount() > count) {
+    cx::View *extra = child(childCount() - 1);
+
+    removeChild(extra);
+    spare_.pushBack(static_cast<MessageView *>(extra));
   }
 
-  for (size_t i = 0; i < conversation->messages.length(); ++i) {
+  for (size_t i = 0; i < count; ++i) {
     chat::Message *message = conversation->messages[i];
+    MessageView *bubble = nullptr;
 
-    auto *bubble = root_->make<MessageView>();
+    if (i < childCount()) {
+      bubble = static_cast<MessageView *>(child(i));
+    } else if (!spare_.empty()) {
+      bubble = spare_.back();
 
-    bubble->build(*root_, message);
+      spare_.popBack();
+      addChild(bubble);
+    } else {
+      bubble = root_->make<MessageView>();
+
+      addChild(bubble);
+    }
+
     bubble->setScrollOwner(this);
+    bubble->bind(*root_, message);
 
     const bool isLive =
         message->role == chat::Role::Assistant &&
         i + 1 == conversation->messages.length();
 
-    if (message->role == chat::Role::Assistant &&
-        !(streaming_ && isLive)) {
-      bubble->setMarkdown(true);
-    }
-
-    addChild(bubble);
+    bubble->setMarkdown(
+        message->role == chat::Role::Assistant &&
+        !(streaming_ && isLive));
 
     if (isLive) {
       live_ = bubble;
@@ -2337,6 +2418,9 @@ void SettingsPane::close() {
 void SettingsPane::clear() {
   if (app_ != nullptr) {
     app_->clearChat();
+    // Clear chat resets the title and may bump the store; reread the fields so
+    // an unsaved old title cannot be written back by a later Save.
+    reload(app_->store());
   }
 }
 
@@ -2468,32 +2552,46 @@ void MainPane::focusInput() {
   }
 }
 
-stl::StringView MainPane::interned(stl::StringView text) const {
-  cx::ViewRoot *root = this->root();
-
-  return root != nullptr ? root->intern(text) : stl::StringView();
-}
-
 void MainPane::applyHeaderText() {
-  // Fit each value into the width its label will be arranged at. Labels do not
-  // clip the shaped run on their own, and a fixed byte budget is wrong for
-  // other fonts, densities and window widths.
+  // Fit each value once per text/width change into a persistent buffer owned
+  // by this pane. Labels hold a StringView, so a per-frame intern() would grow
+  // the root pool by three strings on every streaming frame.
   if (title_ != nullptr) {
-    title_->setText(
-        interned(fitText(stl::StringView(titleText_), 15.0f, titleWidth_)));
+    if (titleDirty_ || titleFittedWidth_ != titleWidth_) {
+      // The label points into titleShown_: clear it before a refit can grow
+      // and replace that buffer.
+      title_->setText(stl::StringView());
+      fitText(titleShown_, stl::StringView(titleText_), 15.0f, titleWidth_);
+      titleDirty_ = false;
+      titleFittedWidth_ = titleWidth_;
+    }
+    title_->setText(stl::StringView(titleShown_));
   }
   if (model_ != nullptr) {
-    model_->setText(
-        interned(fitText(stl::StringView(modelText_), 13.0f, modelWidth_ - 30.0f)));
+    const f32 width = modelWidth_ - 30.0f;
+
+    if (modelDirty_ || modelFittedWidth_ != width) {
+      model_->setText(stl::StringView());
+      fitText(modelShown_, stl::StringView(modelText_), 13.0f, width);
+      modelDirty_ = false;
+      modelFittedWidth_ = width;
+    }
+    model_->setText(stl::StringView(modelShown_));
   }
   if (status_ != nullptr) {
-    status_->setText(
-        interned(fitText(stl::StringView(statusText_), 12.0f, statusWidth_)));
+    if (statusDirty_ || statusFittedWidth_ != statusWidth_) {
+      status_->setText(stl::StringView());
+      fitText(statusShown_, stl::StringView(statusText_), 12.0f, statusWidth_);
+      statusDirty_ = false;
+      statusFittedWidth_ = statusWidth_;
+    }
+    status_->setText(stl::StringView(statusShown_));
   }
 }
 
 void MainPane::setStatus(stl::StringView text, bool error) {
   statusText_ = stl::Buffer(text);
+  statusDirty_ = true;
 
   if (status_ != nullptr) {
     auto *caption = static_cast<CaptionLabel *>(status_);
@@ -2526,6 +2624,8 @@ void MainPane::sync(chat::ChatStore &store, bool settingsVisible) {
       stl::Buffer(conversation != nullptr ? stl::StringView(conversation->title)
                                           : stl::StringView(u8"mini-llm-chat"));
   modelText_ = stl::Buffer(store.model());
+  titleDirty_ = true;
+  modelDirty_ = true;
   applyHeaderText();
 
   if (settingsVisible != settingsVisible_) {

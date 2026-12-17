@@ -261,6 +261,8 @@ namespace chat {
     // the framing state. It is a Runable, so it *is* the fiber body.
     struct HttpRequest::Impl final: public stl::Runable {
         HttpRequest *owner = nullptr;
+        Impl *next = nullptr;
+        HttpSink *sink_ = nullptr;
         stl::Buffer request;
         stl::Buffer inbox;
         stl::Buffer errorText;
@@ -273,12 +275,18 @@ namespace chat {
         u64 remaining = 0;
         bool headerDone = false;
         bool finished = false;
+        bool active_ = false;
+        bool cancelled_ = false;
+        bool running = false;
+        u32 status_ = 0;
+        size_t bodyBytes_ = 0;
 
         stl::IoReactor *io() const noexcept {
             return owner->exec_->io();
         }
 
         void run() override;
+        void runFiber();
 
         void closeFd() noexcept {
             if (fd >= 0) {
@@ -288,11 +296,11 @@ namespace chat {
 
             // The request stops being active the moment its socket goes away,
             // so a cancel() is visible to the frame loop on the same tick.
-            owner->active_ = false;
+            active_ = false;
         }
 
         bool cancelled() const noexcept {
-            return owner->cancelled_;
+            return cancelled_;
         }
 
         void consume(size_t len) noexcept {
@@ -319,8 +327,8 @@ namespace chat {
             finished = true;
             closeFd();
 
-            if (!cancelled() && owner->sink_ != nullptr) {
-                owner->sink_->onHttpDone(owner->status_, stl::StringView());
+            if (!cancelled() && sink_ != nullptr) {
+                sink_->onHttpDone(status_, stl::StringView());
             }
         }
 
@@ -332,8 +340,8 @@ namespace chat {
             finished = true;
             closeFd();
 
-            if (!cancelled() && owner->sink_ != nullptr) {
-                owner->sink_->onHttpDone(owner->status_, message);
+            if (!cancelled() && sink_ != nullptr) {
+                sink_->onHttpDone(status_, message);
             }
         }
 
@@ -347,16 +355,16 @@ namespace chat {
         }
 
         void emit(stl::StringView bytes) {
-            if (bytes.empty() || cancelled() || owner->sink_ == nullptr) {
+            if (bytes.empty() || cancelled() || sink_ == nullptr) {
                 return;
             }
 
-            owner->bodyBytes_ += bytes.length();
-            owner->sink_->onHttpBody(bytes);
+            bodyBytes_ += bytes.length();
+            sink_->onHttpBody(bytes);
         }
 
         bool parseHead(stl::StringView block) noexcept {
-            owner->status_ = 0;
+            status_ = 0;
             framing = BodyFraming::None;
             chunk = ChunkState::Size;
             remaining = 0;
@@ -398,7 +406,7 @@ namespace chat {
                 return false;
             }
 
-            owner->status_ = value;
+            status_ = value;
 
             bool hasLength = false;
             u64 length = 0;
@@ -434,7 +442,7 @@ namespace chat {
                 }
             }
 
-            if (owner->status_ == 204 || owner->status_ == 304) {
+            if (status_ == 204 || status_ == 304) {
                 framing = BodyFraming::None;
             } else if (chunked) {
                 framing = BodyFraming::Chunked;
@@ -645,7 +653,7 @@ namespace chat {
 
                     headerDone = true;
 
-                    if (owner->status_ >= 100 && owner->status_ < 200) {
+                    if (status_ >= 100 && status_ < 200) {
                         headerDone = false;
 
                         continue;
@@ -737,7 +745,7 @@ namespace chat {
         }
     };
 
-    void HttpRequest::Impl::run() {
+    void HttpRequest::Impl::runFiber() {
         stl::IoReactor *reactor = io();
 
         if (reactor == nullptr) {
@@ -822,10 +830,16 @@ namespace chat {
         }
     }
 
+    void HttpRequest::Impl::run() {
+        runFiber();
+        closeFd();
+        active_ = false;
+        running = false;
+    }
+
     HttpRequest::HttpRequest(stl::ObjPool *pool, stl::CoroExecutor *exec) noexcept
-        : exec_(exec) {
-        impl_ = pool->make<Impl>();
-        impl_->owner = this;
+        : pool_(pool)
+        , exec_(exec) {
     }
 
     HttpRequest *HttpRequest::create(stl::ObjPool *pool, stl::CoroExecutor *exec) {
@@ -834,12 +848,31 @@ namespace chat {
 
     bool HttpRequest::start(stl::StringView method, stl::StringView baseUrl, stl::StringView path, stl::StringView body, stl::Buffer &error, HttpSink &sink) {
         cancel();
-        sink_ = &sink;
+
+        Impl *impl_ = nullptr;
+
+        for (Impl *it = all_; it != nullptr; it = it->next) {
+            if (!it->running) {
+                impl_ = it;
+
+                break;
+            }
+        }
+
+        if (impl_ == nullptr) {
+            impl_ = pool_->make<Impl>();
+            impl_->owner = this;
+            impl_->next = all_;
+            all_ = impl_;
+        }
+
+        current_ = impl_;
+        impl_->sink_ = &sink;
         error.reset();
-        active_ = false;
-        cancelled_ = false;
-        status_ = 0;
-        bodyBytes_ = 0;
+        impl_->active_ = false;
+        impl_->cancelled_ = false;
+        impl_->status_ = 0;
+        impl_->bodyBytes_ = 0;
         impl_->finished = false;
         impl_->headerDone = false;
         impl_->framing = BodyFraming::None;
@@ -1026,26 +1059,45 @@ namespace chat {
 
         stl::stdSetNonBlocking(impl_->fd);
 
-        active_ = true;
+        impl_->active_ = true;
 
         // The fiber allocates its own stack on the heap, and it is freed when the
         // request finishes: a long chat must not grow the app's pool by a stack
         // per message.
+        impl_->running = true;
         exec_->spawnRun(stl::SpawnParams().setStackSize(256u << 10).setRunablePtr(impl_));
 
         return true;
     }
 
+    bool HttpRequest::active() const noexcept {
+        return current_ != nullptr && current_->active_;
+    }
+
+    u32 HttpRequest::status() const noexcept {
+        return current_ != nullptr ? current_->status_ : 0;
+    }
+
+    size_t HttpRequest::bodyBytes() const noexcept {
+        return current_ != nullptr ? current_->bodyBytes_ : 0;
+    }
+
     void HttpRequest::cancel() noexcept {
-        if (!active_) {
+        Impl *impl_ = current_;
+
+        if (impl_ == nullptr) {
             return;
         }
 
-        cancelled_ = true;
-        active_ = false;
+        impl_->cancelled_ = true;
+        impl_->sink_ = nullptr;
 
-        if (impl_ != nullptr && impl_->fd >= 0) {
-            stl::stdShutdown(impl_->fd, 2);
+        if (impl_->active_) {
+            impl_->active_ = false;
+
+            if (impl_->fd >= 0) {
+                stl::stdShutdown(impl_->fd, 2);
+            }
         }
     }
 }

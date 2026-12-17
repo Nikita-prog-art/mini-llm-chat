@@ -52,6 +52,7 @@ namespace chat {
         // A bound sink sees deltas as they arrive; until then the body waits here,
         // and one frame of a long answer is far below this.
         constexpr size_t maxPendingBody = 4u << 20;
+        constexpr size_t maxModelsBody = 4u << 20;
 
         stl::StringView errorMessage(stl::StringView body, stl::Buffer& scratch) {
             JsonDoc doc(body);
@@ -188,6 +189,10 @@ namespace chat {
         }
 
         finished_ = true;
+        // [DONE] ends the stream before the server has to close the HTTP
+        // connection; cancel the still-running request so its fiber does not
+        // linger on the socket (or get reused by the next start()).
+        http_->cancel();
         deliverFinished();
     }
 
@@ -209,6 +214,7 @@ namespace chat {
         }
 
         delivered_ = true;
+        http_->cancel();
 
         if (sink_ != nullptr) {
             sink_->onChatError(message);
@@ -313,10 +319,7 @@ namespace chat {
         if (trimAscii(data) == stl::StringView(u8"[DONE]")) {
             if (parseFailed_ && !sawChunk_ && !anyContent_) {
                 errored_ = true;
-
-                if (sink_) {
-                    sink_->onChatError(stl::StringView(u8"invalid JSON in the event stream"));
-                }
+                deliverErrorText(stl::StringView(u8"invalid JSON in the event stream"));
 
                 return;
             }
@@ -387,6 +390,7 @@ namespace chat {
         done_ = false;
         delivered_ = false;
         cancelled_ = false;
+        tooLarge_ = false;
 
         return http_->start(stl::StringView(u8"GET"), baseUrl, stl::StringView(u8"/models"), stl::StringView(), error, *this);
     }
@@ -412,15 +416,28 @@ namespace chat {
     }
 
     void ModelsClient::onHttpBody(stl::StringView bytes) {
-        if (!sink_) {
+        if (cancelled_ || done_ || tooLarge_) {
             return;
         }
 
-        body_.append(bytes.data(), bytes.length());
+        if (body_.used() >= maxModelsBody) {
+            tooLarge_ = true;
+
+            return;
+        }
+
+        const size_t room = maxModelsBody - body_.used();
+
+        if (bytes.length() > room) {
+            body_.append(bytes.data(), room);
+            tooLarge_ = true;
+        } else {
+            body_.append(bytes.data(), bytes.length());
+        }
     }
 
     void ModelsClient::onHttpDone(u32 status, stl::StringView error) {
-        if (done_) {
+        if (done_ || cancelled_) {
             return;
         }
 
@@ -430,6 +447,8 @@ namespace chat {
 
         if (!error.empty()) {
             appendBytes(outcomeError_, error);
+        } else if (tooLarge_) {
+            appendBytes(outcomeError_, stl::StringView(u8"models response is too large"));
         } else if (status < 200 || status >= 300) {
             appendBytes(outcomeError_, errorMessage(stl::StringView(body_), errorText_));
         }

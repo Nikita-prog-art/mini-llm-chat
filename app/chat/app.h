@@ -100,6 +100,8 @@ private:
   cx::ViewRoot &root_;
   stl::Buffer baseUrl_{};
   stl::Buffer statePath_{};
+  stl::Buffer loadNotice_{};
+  bool savingBlocked_ = false;
   chat::ChatStore store_{};
 
   chatui::ChatRoot *ui_ = nullptr;

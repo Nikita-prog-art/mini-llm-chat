@@ -145,6 +145,10 @@ public:
   // Drops every message of a conversation (and its auto title).
   void clearMessages(u32 chatIndex);
 
+  // Drops the newest message, used to remove an assistant placeholder that
+  // was stopped before it produced any text.
+  void removeLastMessage(u32 chatIndex);
+
   Message *lastMessage(u32 chatIndex) noexcept;
 
   // Sets the title from the first line of `text` when the conversation has

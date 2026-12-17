@@ -46,33 +46,25 @@ namespace chat {
         bool start(stl::StringView method, stl::StringView baseUrl, stl::StringView path,
                    stl::StringView body, stl::Buffer &error, HttpSink &sink);
 
-        // Closes the socket. The fiber runs on the same thread and is suspended
-        // right now, so no callback can be in flight: after cancel() returns, the
-        // sink is never called again for this request.
+        // Cancels the current request: closes the socket through shutdown() and
+        // silences its sink. The old fiber may still be parked in the reactor,
+        // so start() keeps its state isolated and never reuses its Impl while
+        // that fiber is alive.
         void cancel() noexcept;
 
-        bool active() const noexcept {
-            return active_;
-        }
+        bool active() const noexcept;
 
-        u32 status() const noexcept {
-            return status_;
-        }
+        u32 status() const noexcept;
 
-        size_t bodyBytes() const noexcept {
-            return bodyBytes_;
-        }
+        size_t bodyBytes() const noexcept;
 
         // Public only so that ObjPool::make can reach it; create() is the way in.
         HttpRequest(stl::ObjPool *pool, stl::CoroExecutor *exec) noexcept;
 
     private:
+        stl::ObjPool *pool_ = nullptr;
         stl::CoroExecutor *exec_ = nullptr;
-        Impl *impl_ = nullptr;
-        HttpSink *sink_ = nullptr;
-        bool active_ = false;
-        bool cancelled_ = false;
-        u32 status_ = 0;
-        size_t bodyBytes_ = 0;
+        Impl *current_ = nullptr;
+        Impl *all_ = nullptr;
     };
 }

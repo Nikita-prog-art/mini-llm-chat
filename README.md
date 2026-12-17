@@ -20,7 +20,7 @@ and a round send button.
 * **Streaming answers over SSE**, including the `reasoning_content` deltas of a
   reasoning model (rendered muted above the answer behind a collapsible
   `Thought` header: click it or focus it and press Space/Enter to hide/show the
-  block) and the final `finish_reason`.
+  block).
 * **Markdown and TeX for the answer**: when generation finishes, the model's text
   (never the thought block) is re-rendered as Markdown — headings, **bold**,
   *italic*, inline code, fenced code cards, bullet/ordered lists, blockquotes
@@ -49,6 +49,10 @@ and a round send button.
   partial answer stays in the transcript.
 * **Persistence**: the whole document (chats, messages, reasoning, active chat,
   selected model, system prompt) is saved as JSON and restored on the next run.
+  Saves write a synced temporary file and replace the target atomically; a save
+  failure is shown in the status line. A corrupt saved file is preserved as
+  `<state>.bak` before anything new is written (if the backup itself fails,
+  saving stays disabled to protect the original).
 * **Density-aware rendering**: the view tree arranges in logical pixels and the
   frame is rasterized at the window's physical size (`ScaledTextBackend`), so a
   150-160% Windows display gets crisp glyphs instead of a stretched bitmap
@@ -62,8 +66,10 @@ and a round send button.
   BitBlts them). A resize or a density change repaints the whole frame.
 * **Headless rendering** (`--headless --shot=…`, `--density=N`) for
   deterministic screenshots and protocol gates, on Linux and on Windows.
-* **No threads in the app**: one frame loop pumps a non-blocking socket client
-  and schedules a 16 ms wake-up while a request is in flight.
+* **No per-request threads**: the window, frame loop and app fiber run on one
+  executor worker; requests are stackful fibers parked on stdwin's IO reactor,
+  ticked from the frame loop while it waits, with no locks or callback racing
+  with paint.
 
 ## Requirements
 
@@ -97,7 +103,8 @@ use: `library`, `program`, `command`, `pkg_config`, `build.glob`, `$(S)`/`$(B)`)
 ### Command line
 
 ```
-chat [--headless] [--demo] [--shot=FILE.bmp] [--state=FILE.json]
+chat [--headless] [--demo] [--shot=FILE.bmp] [--window-shot=FILE.bmp]
+     [--window-shot-delay=N] [--state=FILE.json]
      [--url=http://127.0.0.1:8787/v1] [--send=TEXT] [--stop-ms=N]
      [--settings] [--size=WxH]
 ```
@@ -106,7 +113,10 @@ chat [--headless] [--demo] [--shot=FILE.bmp] [--state=FILE.json]
   `$XDG_DATA_HOME/mini-llm-chat/state.json`
   (`$HOME/.local/share/mini-llm-chat/state.json`), or
   `%APPDATA%\mini-llm-chat\state.json` on Windows.
-* `--demo` fills a throwaway conversation (Russian samples) for a screenshot.
+* `--demo` fills a throwaway conversation (Russian samples) for a screenshot;
+  without an explicit `--state` it never reads or writes the real saved state.
+* `--headless` without `--state` also runs in memory only, so protocol gates and
+  screenshots cannot alter the user's document.
 * `--headless --shot=x.bmp` paints one frame into an offscreen canvas and writes
   a 24-bit BMP; `--send` performs one real request first, `--stop-ms=N` cancels
   it after N ms, `--settings` opens the settings pane, `--density=N` renders the
@@ -243,16 +253,17 @@ and prints `chat headless ok nodes=… commands=… messages=… model=…`.
 | `app/chat/store.{h,cpp}` | `ChatStore`: conversations/messages in one `stl::ObjPool`, JSON load/save, revision counter |
 | `app/chat/json.{h,cpp}` | allocation-bounded JSON DOM for the wire format |
 | `app/chat/sse.{h,cpp}` | incremental Server-Sent-Events decoder |
-| `app/chat/llm_http.{h,cpp}` | single-request non-blocking HTTP/1.1 client (plain `http://`, chunked + content-length, `pump()`) |
+| `app/chat/llm_http.{h,cpp}` | `HttpRequest`: one fiber per HTTP/1.1 request on the IO reactor (plain `http://`, chunked + content-length) |
 | `app/chat/llm_client.{h,cpp}` | `ChatClient` (streamed deltas → `ChatSink`) and `ModelsClient` |
 | `app/chat/*_ut.cpp` | the tests, next to the code they exercise |
 
 The tree is deliberately hand-written instead of generated from a
 `.view.tree`: the sidebar and the transcript are dynamic (one row per chat, one
-bubble per message, rebuilt when the store's structural revision changes), and
-the transcript is a custom `Scroll` subclass that stacks variable-height
-wrapped bubbles and uses `Scroll`'s sticky-bottom mode to follow streaming
-answers until the reader scrolls up.
+bubble per message). A structural revision sync reconciles and reuses those
+rows and bubbles instead of rebuilding the tree, and the transcript is a custom
+`Scroll` subclass that stacks variable-height wrapped bubbles and uses
+`Scroll`'s sticky-bottom mode to follow streaming answers until the reader
+scrolls up.
 
 ### Toolkit additions (upstreamed to cxmol)
 
@@ -299,16 +310,21 @@ They live in cxmol master and are built by this project from the submodule;
 
 ## Design notes and current limits
 
-* **One request at a time, one thread.** `HttpClient` is a state machine over a
-  non-blocking socket; the frame loop polls it with a zero timeout and schedules
-  a 16 ms frame while `busy()`. No locks, no background thread, no callback
-  racing with paint.
+* **Fibers, not per-request threads.** `HttpRequest` runs as a stackful fiber on
+  stdwin's IO reactor; connect/send/recv read as straight-line calls and park
+  only the fiber while the frame loop keeps painting. The window thread owns one
+  executor worker and a `MainExecutor` ticked by the host wait hook, so sink
+  callbacks run on the same thread as paint and need no locks. `ChatClient`
+  keeps one chat request in flight; cancelling silences the old fiber and the
+  next request gets isolated state.
 * **Store revisions.** Structural changes (chat list, message count, title,
-  model, prompt) bump `ChatStore::revision()`; the controller rebuilds the
-  sidebar and transcript then. Streaming text appends do not bump it: the live
-  assistant bubble copies the growing buffer each frame instead, so neither the
-  scroll position nor the tree is rebuilt 60 times per second.
-* **Plain HTTP only** (`http://` check in `HttpClient::start`): the expected peer
+  model, prompt) bump `ChatStore::revision()`; the controller reconciles the
+  sidebar and transcript then, reusing existing rows and message views and
+  retaining detached ones in small spare lists. Streaming text appends do not
+  bump it: the live assistant bubble copies the growing buffer each frame
+  instead, so neither the scroll position nor the tree is rebuilt 60 times per
+  second.
+* **Plain HTTP only** (`http://` check in `HttpRequest::start`): the expected peer
   is a loopback proxy. There is no TLS.
 * **Caret columns are LTR prefix widths.** Lines are laid out by the backend
   (bidi included), but the editor's hit test and Up/Down target use the width of
