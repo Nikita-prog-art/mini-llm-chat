@@ -726,7 +726,7 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
 
   host.show();
 
-  cx::ViewRoot root;
+  cx::ViewRoot root(pool);
   chatapp::ChatApp app(root, baseUrl, statePath, pool, exec);
 
   u64 windowShotDelayMs = 0;

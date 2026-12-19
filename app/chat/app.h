@@ -22,7 +22,10 @@ class ChatApp : public chatui::AppActions,
                 private chat::ChatSink,
                 private chat::ModelsSink {
 public:
-  // `pool` and `exec` own the network fibers and must outlive the app.
+  // `pool` is the one arena for the app's document, persistent strings,
+  // interned model ids and network fibers; pass the same pool given to
+  // `root` so the window and its views share one unit of work. `exec` must
+  // outlive the app.
   ChatApp(cx::ViewRoot &root, stl::StringView baseUrl,
           stl::StringView statePath, stl::ObjPool *pool,
           stl::CoroExecutor *exec);
@@ -114,18 +117,20 @@ private:
   void forceSync();
   void save();
 
+  // One arena owns the app's views, document, model ids and persistent
+  // strings. If the caller passed a pool, ownedPool_ is empty and pool_
+  // borrows it; otherwise ownedPool_ is the private fallback.
+  stl::ObjPool::Ref ownedPool_;
+  stl::ObjPool *pool_ = nullptr;
   cx::ViewRoot &root_;
-  stl::Buffer baseUrl_{};
-  stl::Buffer statePath_{};
-  stl::Buffer loadNotice_{};
+  chat::ArenaText baseUrl_{};
+  chat::ArenaText statePath_{};
+  chat::ArenaText loadNotice_{};
+  chat::ArenaText statusText_{};
   bool savingBlocked_ = false;
-  chat::ChatStore store_{};
+  chat::ChatStore store_;
 
   chatui::ChatRoot *ui_ = nullptr;
-
-  // The clients live in the pool the app was given; modelsPool_ backs the
-  // interned model ids and is created first so they can point at it.
-  stl::ObjPool::Ref modelsPool_;
 
   chat::ChatClient chatClient_;
   chat::ModelsClient modelsClient_;
@@ -139,7 +144,6 @@ private:
   stl::Vector<stl::StringView> efforts_{};
 
   chat::Message *streamingMessage_ = nullptr;
-  stl::Buffer statusText_{};
   bool statusError_ = false;
   bool streaming_ = false;
   bool settingsVisible_ = false;

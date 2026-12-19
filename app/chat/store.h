@@ -3,16 +3,15 @@
 // The chat document: conversations, messages, the selected model and the system
 // prompt, plus the JSON persistence format the desktop app saves to disk.
 //
-// Ownership is the cxmol/stdwin model: one stl::ObjPool owns every conversation
-// and message, and the store keeps plain pointer vectors into it, so appending
-// a message allocates exactly one pool block and a conversation list is one
-// flat array. Text is owned by the message (stl::Buffer), never borrowed from a
-// view.
+// Ownership is the cxmol/stdwin model: one stl::ObjPool owns every conversation,
+// message and persistent string of the document, and the store keeps plain
+// pointer vectors into it, so appending a message allocates exactly one pool
+// block and a conversation list is one flat array. Text is arena-owned
+// (ArenaText), never borrowed from a view.
 //
 // The store is UI agnostic: it knows nothing about cxmol, hosts, HTTP or the
 // frame loop, so the persistence and streaming paths are unit tested headless.
 
-#include <app/chat/json.h>
 
 #include <std/lib/buffer.h>
 #include <std/lib/vector.h>
@@ -122,7 +121,9 @@ public:
   // saved value is missing). safeproxy routes it to the DeepSeek upstream.
   static stl::StringView defaultModel() noexcept;
 
-  ChatStore();
+  // `pool` is the arena that owns the document; nullptr creates a private one
+  // (useful in tests). The store shares the app's arena when one is supplied.
+  explicit ChatStore(stl::ObjPool *pool = nullptr);
   ~ChatStore();
 
   ChatStore(const ChatStore &) = delete;
@@ -235,9 +236,9 @@ private:
 
   stl::ObjPool::Ref pool_;
   stl::Vector<Conversation *> chats_{};
-  stl::Buffer model_{};
-  stl::Buffer reasoningEffort_{};
-  stl::Buffer systemPrompt_{};
+  ArenaText model_{};
+  ArenaText reasoningEffort_{};
+  ArenaText systemPrompt_{};
   u32 active_ = 0;
   u64 revision_ = 1;
   u64 activity_ = 0;

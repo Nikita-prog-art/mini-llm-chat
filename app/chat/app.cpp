@@ -1,5 +1,7 @@
 #include <app/chat/app.h>
 
+#include <app/chat/json.h>
+
 #include <mol/bricks/theme.h>
 
 #include <stdio.h>
@@ -87,24 +89,33 @@ bool backupStateFile(stl::StringView path, stl::StringView backup) {
 ChatApp::ChatApp(cx::ViewRoot &root, stl::StringView baseUrl,
                  stl::StringView statePath, stl::ObjPool *pool,
                  stl::CoroExecutor *exec)
-    : root_(root), baseUrl_(baseUrl), statePath_(statePath),
-      modelsPool_(stl::ObjPool::fromMemory()),
-      chatClient_((pool ? pool : modelsPool_.mutPtr()), exec),
-      modelsClient_((pool ? pool : modelsPool_.mutPtr()), exec) {
+    : ownedPool_(pool == nullptr ? stl::ObjPool::fromMemory()
+                                 : stl::ObjPool::Ref{}),
+      pool_(pool != nullptr ? pool : ownedPool_.mutPtr()),
+      root_(root),
+      store_(pool_),
+      chatClient_(pool_, exec),
+      modelsClient_(pool_, exec) {
+  baseUrl_.bindPool(pool_);
+  statePath_.bindPool(pool_);
+  loadNotice_.bindPool(pool_);
+  statusText_.bindPool(pool_);
+  baseUrl_ = baseUrl;
+  statePath_ = statePath;
   // Load the saved document next to the running program; the path is a
   // parameter so tests and screenshots use a throwaway state. If a readable
   // file exists but does not parse, keep it as .bak before the fresh store is
   // ever written back; if even that fails, do not overwrite it at all.
-  if (!statePath_.empty() && !store_.load(stl::StringView(statePath_)) &&
-      statePathExists(stl::StringView(statePath_))) {
-    stl::Buffer backup = withSuffix(stl::StringView(statePath_),
+  if (!statePath_.empty() && !store_.load(statePath_.view()) &&
+      statePathExists(statePath_.view())) {
+    stl::Buffer backup = withSuffix(statePath_.view(),
                                     stl::StringView(u8".bak"));
 
-    if (backupStateFile(stl::StringView(statePath_), stl::StringView(backup))) {
+    if (backupStateFile(statePath_.view(), stl::StringView(backup))) {
       const stl::StringView prefix(u8"Could not load saved chat; backup: ");
 
       loadNotice_.append(prefix.data(), prefix.length());
-      loadNotice_.append(backup.data(), backup.used());
+      loadNotice_.append(stl::StringView(backup));
     } else {
       savingBlocked_ = true;
       const stl::StringView message(
@@ -127,7 +138,7 @@ void ChatApp::build() {
   sync();
   startModels();
   if (!loadNotice_.empty()) {
-    setStatus(stl::StringView(loadNotice_), true);
+    setStatus(loadNotice_.view(), true);
   } else if (!modelsRequestActive() && statusText_.empty()) {
     setStatus(stl::StringView(u8"Ready"), false);
   }
@@ -141,15 +152,15 @@ cx::ViewRoot &ChatApp::viewRoot() noexcept { return root_; }
 chatui::ChatRoot *ChatApp::ui() const noexcept { return ui_; }
 
 stl::StringView ChatApp::statePath() const noexcept {
-  return stl::StringView(statePath_);
+  return statePath_.view();
 }
 
 stl::StringView ChatApp::baseUrl() const noexcept {
-  return stl::StringView(baseUrl_);
+  return baseUrl_.view();
 }
 
 stl::StringView ChatApp::statusText() const noexcept {
-  return stl::StringView(statusText_);
+  return statusText_.view();
 }
 
 bool ChatApp::chatRequestActive() const noexcept {
@@ -196,7 +207,7 @@ void ChatApp::sync() {
 void ChatApp::startModels() {
   stl::Buffer error;
 
-  if (!modelsClient_.start(stl::StringView(baseUrl_), error)) {
+  if (!modelsClient_.start(baseUrl_.view(), error)) {
     ui_->sidebar()->setStatus(stl::StringView(error));
     setStatus(stl::StringView(error), true);
     return;
@@ -222,7 +233,6 @@ void ChatApp::parseModels(stl::StringView json) {
 
   models_.clear();
   efforts_.clear();
-  modelsPool_ = stl::ObjPool::fromMemory();
 
   for (u32 i = 0; i < data->size(); ++i) {
     chat::JsonNode const *item = data->at(i);
@@ -239,7 +249,7 @@ void ChatApp::parseModels(stl::StringView json) {
     }
 
     ModelOption model{};
-    model.id = modelsPool_->intern(id->string());
+    model.id = pool_->intern(id->string());
     model.effortFirst = static_cast<u32>(efforts_.length());
 
     chat::JsonNode const *options =
@@ -287,7 +297,7 @@ void ChatApp::parseModels(stl::StringView json) {
           }
 
           if (!duplicate) {
-            efforts_.pushBack(modelsPool_->intern(value->string()));
+            efforts_.pushBack(pool_->intern(value->string()));
             ++model.effortCount;
           }
         }
@@ -380,11 +390,11 @@ void ChatApp::finishStreaming(stl::StringView status, bool error) {
 }
 
 void ChatApp::setStatus(stl::StringView text, bool error) {
-  statusText_ = stl::Buffer(text);
+  statusText_ = text;
   statusError_ = error;
 
   if (ui_ != nullptr) {
-    ui_->main()->setStatus(stl::StringView(statusText_), statusError_);
+    ui_->main()->setStatus(statusText_.view(), statusError_);
   }
 }
 
@@ -398,7 +408,7 @@ void ChatApp::save() {
     return;
   }
 
-  if (!store_.save(stl::StringView(statePath_))) {
+  if (!store_.save(statePath_.view())) {
     setStatus(stl::StringView(u8"Could not save chat state"), true);
   }
 }
@@ -696,7 +706,7 @@ void ChatApp::startReplyFor(chat::Message *placeholder) {
 
   stl::Buffer error;
 
-  if (!chatClient_.start(stl::StringView(baseUrl_), store_.model(),
+  if (!chatClient_.start(baseUrl_.view(), store_.model(),
                          store_.systemPrompt(), wire.data(), wire.length(),
                          error, store_.reasoningEffort())) {
     stl::Buffer failure;

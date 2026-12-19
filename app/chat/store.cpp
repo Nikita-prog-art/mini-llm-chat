@@ -1,5 +1,7 @@
 #include <app/chat/store.h>
 
+#include <app/chat/json.h>
+
 #include <mol/text/text.h>
 
 #include <std/sys/plat.h>
@@ -211,49 +213,52 @@ stl::StringView ChatStore::defaultModel() noexcept {
   return stl::StringView(u8"deepseek-v4.1-flash");
 }
 
-ChatStore::ChatStore() : pool_(stl::ObjPool::fromMemory()) {
-  model_ = stl::Buffer(defaultModel());
+ChatStore::ChatStore(stl::ObjPool *pool)
+    : pool_(pool != nullptr ? stl::ObjPool::Ref(pool)
+                            : stl::ObjPool::fromMemory()) {
+  model_.bindPool(pool_.mutPtr());
+  reasoningEffort_.bindPool(pool_.mutPtr());
+  systemPrompt_.bindPool(pool_.mutPtr());
+  model_ = defaultModel();
   ensureChat();
 }
 
 ChatStore::~ChatStore() = default;
 
-stl::StringView ChatStore::model() const noexcept {
-  return stl::StringView(model_);
-}
+stl::StringView ChatStore::model() const noexcept { return model_.view(); }
 
 void ChatStore::setModel(stl::StringView model) {
-  if (stl::StringView(model_) == model) {
+  if (model_.view() == model) {
     return;
   }
 
-  model_ = stl::Buffer(model);
+  model_ = model;
   bump();
 }
 
 stl::StringView ChatStore::reasoningEffort() const noexcept {
-  return stl::StringView(reasoningEffort_);
+  return reasoningEffort_.view();
 }
 
 void ChatStore::setReasoningEffort(stl::StringView effort) {
-  if (stl::StringView(reasoningEffort_) == effort) {
+  if (reasoningEffort_.view() == effort) {
     return;
   }
 
-  reasoningEffort_ = stl::Buffer(effort);
+  reasoningEffort_ = effort;
   bump();
 }
 
 stl::StringView ChatStore::systemPrompt() const noexcept {
-  return stl::StringView(systemPrompt_);
+  return systemPrompt_.view();
 }
 
 void ChatStore::setSystemPrompt(stl::StringView text) {
-  if (stl::StringView(systemPrompt_) == text) {
+  if (systemPrompt_.view() == text) {
     return;
   }
 
-  systemPrompt_ = stl::Buffer(text);
+  systemPrompt_ = text;
   bump();
 }
 

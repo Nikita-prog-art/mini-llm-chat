@@ -257,7 +257,7 @@ and prints `chat headless ok nodes=… commands=… messages=… model=…`.
 | `app/chat/present.{h,cpp}` | CPU present: `ScaledTextBackend` (density), display-list scaling, `Presenter` (persistent canvas, full and damage-limited frames) |
 | `app/chat/app.{h,cpp}` | `ChatApp`: owns the store and both clients, implements the views' command interface, turns sink callbacks into store mutations |
 | `app/chat/ui.{h,cpp}` | hand-written view tree: `ChatRoot`, `Sidebar`, `ChatRow`, `MainPane`, `MessageList`, `MessageView`, `SettingsPane` |
-| `app/chat/store.{h,cpp}` | `ChatStore`: conversations/messages in one `stl::ObjPool`, JSON load/save, revision counter |
+| `app/chat/store.{h,cpp}` | `ChatStore`: conversations, messages and persistent strings in one `stl::ObjPool` (shared with the app arena), JSON load/save, revision counter |
 | `app/chat/json.{h,cpp}` | allocation-bounded JSON DOM for the wire format |
 | `app/chat/sse.{h,cpp}` | incremental Server-Sent-Events decoder |
 | `app/chat/llm_http.{h,cpp}` | `HttpRequest`: one fiber per HTTP/1.1 request on the IO reactor (plain `http://`, chunked + content-length) |

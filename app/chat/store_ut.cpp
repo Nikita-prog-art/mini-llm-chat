@@ -185,6 +185,21 @@ STD_TEST_SUITE(ChatStore) {
     STD_INSIST(first->lastActivity > second->lastActivity);
   }
 
+  STD_TEST(SharesTheSuppliedArena) {
+    ObjPool::Ref shared = ObjPool::fromMemory();
+    const i32 before = shared->refCount();
+
+    {
+      chat::ChatStore store(shared.mutPtr());
+
+      STD_INSIST(shared->refCount() == before + 1);
+      store.addMessage(0, chat::Role::User, StringView(u8"in shared arena"));
+      STD_INSIST(store.activeConversation()->messages.length() == 1);
+    }
+
+    STD_INSIST(shared->refCount() == before);
+  }
+
   STD_TEST(SerializesAndLoadsRoundTrip) {
     const stl::StringView path(u8".tmp/store_ut.json");
     chat::ChatStore store;
