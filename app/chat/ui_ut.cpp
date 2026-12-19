@@ -1512,6 +1512,82 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(cx::clipboard().text() == StringView(u8"old user prompt"));
   }
 
+  STD_TEST(AssistantCopyButtonCopiesRawMarkdownBelowTheAnswer) {
+    Harness harness;
+    cx::clipboard().install(nullptr, nullptr, nullptr);
+    cx::clipboard().set(cx::StringView());
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"question"));
+    harness.store.addMessage(0, chat::Role::Assistant,
+                             StringView(u8"# Title\n\n**bold** answer"));
+    harness.sync();
+    harness.arrange(900.0f, 500.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *userView = static_cast<chatui::MessageView *>(list->child(0));
+    auto *answerView = static_cast<chatui::MessageView *>(list->child(1));
+
+    STD_INSIST(userView->copyButton() != nullptr);
+    STD_INSIST(answerView->copyButton() != nullptr);
+    STD_INSIST(!userView->copyButtonVisible());
+    STD_INSIST(answerView->copyButtonVisible());
+
+    const cx::Rect answer = answerView->markdownView()->windowBounds();
+    const cx::Rect button = answerView->copyButton()->windowBounds();
+
+    STD_INSIST(button.w > 0.0f && button.h > 0.0f);
+    STD_INSIST(button.y >= answer.y + answer.h);
+
+    STD_INSIST(answerView->copyButton()->Label() == StringView(u8"Copy"));
+
+    harness.click(answerView->copyButton());
+    STD_INSIST(cx::clipboard().text() ==
+               StringView(u8"# Title\n\n**bold** answer"));
+
+    auto *copyButton =
+        static_cast<chatui::CopyAnswerButton *>(answerView->copyButton());
+    STD_INSIST(copyButton->copied());
+
+    cx::DrawList copyList;
+
+    copyButton->paint(copyList);
+
+    bool checkDrawn = false;
+
+    for (size_t i = 0; i < copyList.size(); ++i) {
+      if (copyList.commands()[i].kind == cx::DrawCommandKind::Text &&
+          copyList.commands()[i].text == StringView(u8"\xE2\x9C\x93")) {
+        checkDrawn = true;
+      }
+    }
+    STD_INSIST(checkDrawn);
+
+    // While an answer is still streaming there is no copy action yet; finishing
+    // switches the live bubble to Markdown and reveals it.
+    Harness live;
+    live.store.addMessage(0, chat::Role::User, StringView(u8"question"));
+    live.store.addMessage(0, chat::Role::Assistant, StringView(u8"partial"));
+    live.sync();
+
+    chatui::MessageList *liveList = live.ui->main()->messages();
+
+    liveList->setStreaming(true);
+    live.sync();
+    live.arrange(900.0f, 500.0f);
+
+    auto *liveView = static_cast<chatui::MessageView *>(
+        liveList->child(liveList->childCount() - 1));
+
+    STD_INSIST(!liveView->copyButtonVisible());
+    STD_INSIST(liveView->copyButton()->windowBounds().w == 0.0f);
+
+    liveList->setStreaming(false);
+    live.sync();
+    live.arrange(900.0f, 500.0f);
+    STD_INSIST(liveView->copyButtonVisible());
+    STD_INSIST(liveView->copyButton()->windowBounds().w > 0.0f);
+  }
+
   STD_TEST(ComposerMouseSelectionAndOutsideReleaseWork) {
     Harness harness;
     cx::clipboard().install(nullptr, nullptr, nullptr);

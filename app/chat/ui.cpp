@@ -568,6 +568,72 @@ void ThoughtButton::paint(cx::DrawList &out) const {
            chevron, palette::tertiary, chevronStyle);
 }
 
+CopyAnswerButton::CopyAnswerButton() noexcept {
+  setLabel(cx::StringView(u8"Copy"));
+}
+
+void CopyAnswerButton::markCopied() {
+  copiedUntilUs_ = cx::nowUs() + 1000000u;
+  invalidate();
+
+  if (root() != nullptr) {
+    root()->frame().schedule(copiedUntilUs_);
+  }
+}
+
+bool CopyAnswerButton::copied() const noexcept {
+  return copiedUntilUs_ != 0 && cx::nowUs() < copiedUntilUs_;
+}
+
+cx::Size CopyAnswerButton::measureContent(cx::Constraints constraints) const {
+  return cx::clampSize(
+      cx::Size{copyButtonWidth, copyButtonHeight}, constraints);
+}
+
+void CopyAnswerButton::paint(cx::DrawList &out) const {
+  const cx::Rect box = bounds();
+  const cx::ViewRoot *owner = root();
+  const bool hovered = owner != nullptr && owner->hovered() == this;
+  const bool active = hovered || focused();
+  const cx::Color fill =
+      active ? cx::blend(palette::pageBackground, palette::text, 0.06f)
+             : palette::pageBackground;
+  const cx::Color ink = active ? palette::secondary : palette::tertiary;
+
+  if (focused()) {
+    out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f,
+                       box.h + 4.0f},
+              box.h * 0.5f + 2.0f, cx::bricksTheme().focusRing);
+  }
+  if (active) {
+    out.round(box, box.h * 0.5f, fill);
+  }
+
+  if (copied()) {
+    const cx::TextBackend &backend = cx::bricksTextBackend();
+    const cx::TextStyle style{16.0f};
+    const cx::TextMetrics metrics = backend.metrics(style);
+    const stl::StringView check(u8"\xE2\x9C\x93");
+    const f32 checkWidth = backend.measure(check, style);
+    const f32 top = box.y + (box.h > metrics.lineHeight
+                                 ? (box.h - metrics.lineHeight) * 0.5f
+                                 : 0.0f);
+
+    out.text(cx::Point{box.x + (box.w - checkWidth) * 0.5f,
+                       top + metrics.ascent},
+             check, ink, style);
+    return;
+  }
+
+  const f32 iconX = box.x + (box.w - 16.0f) * 0.5f;
+  const f32 iconY = box.y + (box.h - 16.0f) * 0.5f;
+
+  // Two overlapping sheets, like the demo's 16px copy outline icon.
+  out.round(cx::Rect{iconX + 4.0f, iconY, 9.0f, 11.0f}, 2.0f, ink);
+  out.round(cx::Rect{iconX, iconY + 4.0f, 9.0f, 11.0f}, 2.0f, ink);
+  out.round(cx::Rect{iconX + 1.5f, iconY + 5.5f, 6.0f, 8.0f}, 1.0f, fill);
+}
+
 ModelPill::ModelPill() noexcept = default;
 
 cx::Size ModelPill::measureContent(cx::Constraints constraints) const {
@@ -946,9 +1012,11 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   reasoning_ = root.make<cx::Paragraph>();
   markdownView_ = root.make<cx::MarkdownView>();
   thought_ = root.make<ThoughtButton>();
+  copy_ = root.make<CopyAnswerButton>();
 
   thought_->setClick(cx::actionOf(this, &MessageView::toggleReasoning));
   thought_->setCollapsed(reasoningCollapsed_);
+  copy_->setClick(cx::actionOf(this, &MessageView::copyAnswer));
   reasoning_->setMuted(true);
 
   if (system_) {
@@ -959,6 +1027,7 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   addChild(reasoning_);
   addChild(text_);
   addChild(markdownView_);
+  addChild(copy_);
 
   refresh();
 }
@@ -1000,9 +1069,11 @@ void MessageView::refresh() {
   const stl::StringView wantedReasoning(message_->reasoning);
   const bool reasoningPresent =
       !message_->reasoning.empty() && !user_;
+  const bool wantCopy =
+      !user_ && !system_ && markdown_ && !message_->text.empty();
   const bool changed =
       rich_ != useRich || hasReasoning_ != reasoningPresent ||
-      text_->Text() != wantedText ||
+      showCopy_ != wantCopy || text_->Text() != wantedText ||
       markdownView_->Text() != wantedMarkdown ||
       reasoning_->Text() != wantedReasoning;
 
@@ -1025,7 +1096,20 @@ void MessageView::refresh() {
 
   reasoning_->setText(wantedReasoning);
   hasReasoning_ = reasoningPresent;
+  showCopy_ = wantCopy;
   invalidate();
+}
+
+void MessageView::copyAnswer() {
+  if (message_ == nullptr) {
+    return;
+  }
+
+  cx::clipboard().set(stl::StringView(message_->text));
+
+  if (copy_ != nullptr) {
+    copy_->markCopied();
+  }
 }
 
 void MessageView::setMarkdown(bool markdown) {
@@ -1118,6 +1202,10 @@ cx::Size MessageView::measureContent(cx::Constraints constraints) const {
 
   height += measureHeight(answer, width > 1.0f ? width : 1.0f);
 
+  if (showCopy_) {
+    height += answerCopyGap + copyButtonHeight;
+  }
+
   return cx::clampSize(cx::Size{width, height}, constraints);
 }
 
@@ -1145,6 +1233,8 @@ void MessageView::arrangeContent(cx::Rect content) {
     thought_->arrange(cx::Rect{});
     reasoning_->arrange(cx::Rect{});
     markdownView_->arrange(cx::Rect{});
+    copy_->arrange(cx::Rect{});
+    copyRect_ = cx::Rect{};
 
     return;
   }
@@ -1189,6 +1279,18 @@ void MessageView::arrangeContent(cx::Rect content) {
 
   answer->arrange(cx::Rect{content.x, y, content.w, answerHeight});
   plain->arrange(cx::Rect{});
+
+  if (copy_ != nullptr) {
+    if (showCopy_ && !user_) {
+      copyRect_ = cx::Rect{content.x - 6.0f,
+                           y + answerHeight + answerCopyGap,
+                           copyButtonWidth, copyButtonHeight};
+      copy_->arrange(copyRect_);
+    } else {
+      copyRect_ = cx::Rect{};
+      copy_->arrange(cx::Rect{});
+    }
+  }
 }
 
 void MessageView::paint(cx::DrawList &out) const {

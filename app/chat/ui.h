@@ -67,6 +67,9 @@ inline constexpr cx::f32 columnMaxWidth = 840.0f;
 inline constexpr cx::f32 footerMaxHeight = 160.0f;
 inline constexpr cx::f32 composerMaxWidth = 776.0f;
 inline constexpr cx::f32 sendButtonSize = 34.0f;
+inline constexpr cx::f32 copyButtonWidth = 28.0f;
+inline constexpr cx::f32 copyButtonHeight = 28.0f;
+inline constexpr cx::f32 answerCopyGap = 8.0f;
 inline constexpr cx::f32 rowButtonHeight = 40.0f;
 inline constexpr cx::f32 deleteButtonWidth = 28.0f;
 inline constexpr cx::f32 contextMenuWidth = 190.0f;
@@ -223,6 +226,24 @@ private:
   bool collapsed_ = false;
 };
 
+// The small "Copy" action under a completed assistant answer. It copies the
+// raw Markdown answer, not just the visible selection.
+class CopyAnswerButton : public cx::Button {
+public:
+  CopyAnswerButton() noexcept;
+
+  // Shows the check icon for a second and schedules the repaint that restores
+  // the copy icon, mirroring the demo's CopyButton.
+  void markCopied();
+  bool copied() const noexcept;
+
+  cx::Size measureContent(cx::Constraints constraints) const override;
+  void paint(cx::DrawList &out) const override;
+
+private:
+  u64 copiedUntilUs_ = 0;
+};
+
 // The model chip inside the composer, styled like the demo's DeepThink pill.
 class ModelPill : public cx::Label {
 public:
@@ -363,6 +384,10 @@ public:
   cx::Paragraph *textView() const noexcept { return text_; }
   cx::Paragraph *reasoningView() const noexcept { return reasoning_; }
   cx::MarkdownView *markdownView() const noexcept { return markdownView_; }
+  cx::Button *copyButton() const noexcept { return copy_; }
+  bool copyButtonVisible() const noexcept {
+    return showCopy_ && copy_ != nullptr;
+  }
 
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
@@ -374,12 +399,14 @@ private:
 
   cx::f32 bubbleWidthFor(cx::f32 width) const;
   void toggleReasoning();
+  void copyAnswer();
 
   chat::Message *message_ = nullptr;
   cx::Paragraph *text_ = nullptr;
   cx::Paragraph *reasoning_ = nullptr;
   cx::MarkdownView *markdownView_ = nullptr;
   ThoughtButton *thought_ = nullptr;
+  CopyAnswerButton *copy_ = nullptr;
   cx::Scroll *scrollOwner_ = nullptr;
   bool reasoningCollapsed_ = false;
   bool user_ = false;
@@ -390,6 +417,8 @@ private:
   cx::Rect bubble_{};
   cx::Rect thoughtRect_{};
   cx::Rect reasoningRect_{};
+  cx::Rect copyRect_{};
+  bool showCopy_ = false;
   // Arranged content origin: paint() translates the stored rectangles by the
   // ancestor scroll offset (bounds() carries it, the stored rects do not).
   cx::Point origin_{};
