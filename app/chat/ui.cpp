@@ -1347,12 +1347,30 @@ void MessageList::sync(chat::ChatStore &store) {
   invalidate();
 }
 
+bool MessageList::selectionTouchesLive() const noexcept {
+  if (live_ == nullptr) {
+    return false;
+  }
+
+  auto touches = [this](cx::View *view) {
+    return view != nullptr &&
+           (view == live_->text_ || view == live_->reasoning_ ||
+            view == live_->markdownView_);
+  };
+
+  return touches(selectionAnchorView_) || touches(selectionFocusView_);
+}
+
 void MessageList::updateLive(stl::StringView text, stl::StringView reasoning) {
   if (live_ == nullptr) {
     return;
   }
 
-  if (hasSelectionState()) {
+  // Streaming tokens reflow only the live answer. A selection in an older
+  // message must survive every token (copying an older prompt while the model
+  // is still answering is common); only a selection inside the live bubble is
+  // invalidated by refresh().
+  if (hasSelectionState() && selectionTouchesLive()) {
     clearSelection();
   }
 
@@ -1366,7 +1384,10 @@ void MessageList::updateLive(stl::StringView text, stl::StringView reasoning) {
 }
 
 void MessageList::setStreaming(bool streaming) {
-  if (streaming_ != streaming && hasSelectionState()) {
+  // Stopping turns the live answer into markdown and changes its layout, so a
+  // selection inside it must go; selections in earlier messages are still
+  // valid and stay highlighted.
+  if (streaming_ != streaming && hasSelectionState() && selectionTouchesLive()) {
     clearSelection();
   }
 

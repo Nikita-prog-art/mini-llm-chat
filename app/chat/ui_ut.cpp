@@ -1382,6 +1382,72 @@ STD_TEST_SUITE(ChatUi) {
                StringView(u8"alpha beta\ngamma delta"));
   }
 
+  STD_TEST(OldUserSelectionSurvivesStreamingUpdates) {
+    Harness harness;
+    cx::clipboard().install(nullptr, nullptr, nullptr);
+    cx::clipboard().set(cx::StringView());
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"old user prompt"));
+    harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"old answer"));
+    chat::Message *live = harness.store.addMessage(
+        0, chat::Role::Assistant, StringView(u8"partial answer"));
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+
+    list->setStreaming(true);
+    harness.sync();
+    harness.arrange(900.0f, 500.0f);
+
+    auto drag = [&](cx::Paragraph *text) {
+      const cx::Rect box = text->windowBounds();
+      cx::Event event;
+      event.type = cx::EventType::MouseDown;
+      event.button = cx::MouseButton::Left;
+      event.pos = cx::Point{box.x + 2.0f, box.y + 2.0f};
+      STD_INSIST(harness.root.handle(event));
+      event.type = cx::EventType::MouseMove;
+      event.pos = cx::Point{box.x + box.w - 2.0f, box.y + 2.0f};
+      STD_INSIST(harness.root.handle(event));
+      event.type = cx::EventType::MouseUp;
+      STD_INSIST(harness.root.handle(event));
+    };
+
+    auto *oldUser = static_cast<chatui::MessageView *>(list->child(0));
+    drag(oldUser->textView());
+    STD_INSIST(list->hasSelection());
+
+    // Streaming tokens update the live answer without a structural revision;
+    // the selection in the older user message must remain intact and copyable.
+    harness.store.appendContent(live, StringView(u8" more"));
+    list->updateLive(StringView(live->text), StringView(live->reasoning));
+    harness.arrange(900.0f, 500.0f);
+
+    STD_INSIST(list->hasSelection());
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"old user prompt"));
+
+    // A selection inside the streaming answer itself is still cleared when its
+    // content changes.
+    list->clearSelection();
+    auto *liveView = static_cast<chatui::MessageView *>(
+        list->child(list->childCount() - 1));
+    drag(liveView->textView());
+    STD_INSIST(list->hasSelection());
+    harness.store.appendContent(live, StringView(u8" changed"));
+    list->updateLive(StringView(live->text), StringView(live->reasoning));
+    STD_INSIST(!list->hasSelection());
+
+    // Finishing switches the live bubble to markdown; an older user selection
+    // still survives both that and the following layout pass.
+    drag(oldUser->textView());
+    STD_INSIST(list->hasSelection());
+    list->setStreaming(false);
+    harness.arrange(900.0f, 500.0f);
+    STD_INSIST(list->hasSelection());
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+    STD_INSIST(cx::clipboard().text() == StringView(u8"old user prompt"));
+  }
+
   STD_TEST(ComposerMouseSelectionAndOutsideReleaseWork) {
     Harness harness;
     cx::clipboard().install(nullptr, nullptr, nullptr);

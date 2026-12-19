@@ -463,6 +463,7 @@ private:
   bool hasSelectionState() const noexcept;
 
   void applySelection();
+  bool selectionTouchesLive() const noexcept;
 
   cx::ViewRoot *root_ = nullptr;
   MessageView *live_ = nullptr;
