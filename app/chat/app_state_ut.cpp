@@ -84,6 +84,45 @@ STD_TEST_SUITE(ChatAppState) {
     STD_INSIST(app.store().at(1)->messages.length() == 2);
   }
 
+  STD_TEST(EditAndRegenerateStartNewRequests) {
+    cx::ViewRoot root;
+    ObjPool::Ref pool = ObjPool::fromMemory();
+    Buffer base(u8"ftp://127.0.0.1/v1");
+
+    chatapp::ChatApp app(root, StringView(base), StringView(), pool.mutPtr(),
+                         nullptr);
+
+    app.build();
+    app.store().addMessage(0, chat::Role::User, StringView(u8"old prompt"));
+    app.store().addMessage(0, chat::Role::Assistant, StringView(u8"old answer"));
+    app.store().addMessage(0, chat::Role::User, StringView(u8"later prompt"));
+    app.store().addMessage(0, chat::Role::Assistant, StringView(u8"later answer"));
+
+    chat::Message *first = app.store().activeConversation()->messages[0];
+
+    STD_INSIST(app.editMessage(first, StringView(u8"edited prompt")));
+
+    chat::Conversation *afterEdit = app.store().activeConversation();
+
+    STD_INSIST(afterEdit->messages.length() == 2);
+    STD_INSIST(StringView(afterEdit->messages[0]->text) ==
+               StringView(u8"edited prompt"));
+    STD_INSIST(afterEdit->messages[1]->role == chat::Role::Assistant);
+    STD_INSIST(StringView(afterEdit->messages[1]->text).startsWith(
+        StringView(u8"[request failed]")));
+
+    STD_INSIST(app.regenerateMessage(afterEdit->messages[1]));
+
+    chat::Conversation *afterRegenerate = app.store().activeConversation();
+
+    STD_INSIST(afterRegenerate->messages.length() == 2);
+    STD_INSIST(StringView(afterRegenerate->messages[0]->text) ==
+               StringView(u8"edited prompt"));
+    STD_INSIST(afterRegenerate->messages[1]->role == chat::Role::Assistant);
+    STD_INSIST(StringView(afterRegenerate->messages[1]->text).startsWith(
+        StringView(u8"[request failed]")));
+  }
+
   STD_TEST(SaveFailureIsShownInTheStatusLine) {
     const char *blocker = ".tmp/app_state_blocker";
     FILE *file = fopen(blocker, "wb");

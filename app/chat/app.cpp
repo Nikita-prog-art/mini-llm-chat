@@ -592,7 +592,7 @@ void ChatApp::submit() {
   }
 
   chatui::MainPane *main = ui_->main();
-  cx::TextArea *input = main->input();
+  cx::TextArea *input = main != nullptr ? main->input() : nullptr;
 
   if (input == nullptr) {
     return;
@@ -606,6 +606,45 @@ void ChatApp::submit() {
 
   store_.addMessage(store_.active(), chat::Role::User, text);
   input->setValue(cx::StringView());
+  startReply();
+}
+
+bool ChatApp::editMessage(chat::Message *message, stl::StringView text) {
+  if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+    return false;
+  }
+
+  if (!store_.editMessage(message, text)) {
+    return false;
+  }
+
+  startReply();
+  return true;
+}
+
+bool ChatApp::regenerateMessage(chat::Message *message) {
+  if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+    return false;
+  }
+
+  if (!store_.removeAssistantReply(message)) {
+    return false;
+  }
+
+  startReply();
+  return true;
+}
+
+void ChatApp::startReply() {
+  if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+    return;
+  }
+
+  chatui::MainPane *main = ui_->main();
+
+  if (main == nullptr) {
+    return;
+  }
 
   streamingMessage_ = store_.addMessage(store_.active(), chat::Role::Assistant,
                                         stl::StringView(u8""));
@@ -633,11 +672,11 @@ void ChatApp::submit() {
   if (!chatClient_.start(stl::StringView(baseUrl_), store_.model(),
                          store_.systemPrompt(), wire.data(), wire.length(),
                          error, store_.reasoningEffort())) {
-    stl::Buffer text2;
+    stl::Buffer failure;
 
-    text2.append(u8"[request failed] ", 17);
-    text2.append(error.data(), error.length());
-    store_.appendContent(streamingMessage_, stl::StringView(text2));
+    failure.append(u8"[request failed] ", 17);
+    failure.append(error.data(), error.length());
+    store_.appendContent(streamingMessage_, stl::StringView(failure));
     finishStreaming(stl::StringView(u8"Request failed"), true);
     forceSync();
     return;

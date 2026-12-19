@@ -9,6 +9,7 @@
 #include <std/str/view.h>
 #include <std/tst/ut.h>
 
+
 using namespace stl;
 
 namespace {
@@ -23,10 +24,13 @@ struct FakeActions : chatui::AppActions {
   u64 deletes = 0;
   u64 modelPicks = 0;
   u64 effortPicks = 0;
+  u64 edits = 0;
+  u64 regenerates = 0;
   chatui::ChatRoot *ui = nullptr;
   stl::Buffer lastModel{};
   stl::Buffer lastEffort{};
   stl::Buffer lastPrompt{};
+  stl::Buffer lastEdit{};
   stl::Vector<stl::StringView> models{};
   stl::Vector<stl::StringView> efforts{};
 
@@ -110,6 +114,22 @@ struct FakeActions : chatui::AppActions {
   }
   bool isActiveModel(stl::StringView model) const noexcept override {
     return stl::StringView(doc.model()) == model;
+  }
+
+  bool editMessage(chat::Message *message, stl::StringView text) override {
+    if (!doc.editMessage(message, text)) {
+      return false;
+    }
+    lastEdit = stl::Buffer(text);
+    ++edits;
+    return true;
+  }
+  bool regenerateMessage(chat::Message *message) override {
+    if (!doc.removeAssistantReply(message)) {
+      return false;
+    }
+    ++regenerates;
+    return true;
   }
 
   bool settingsOpen = false;
@@ -1090,7 +1110,7 @@ STD_TEST_SUITE(ChatUi) {
                                             StringView(u8"gamma delta"));
     harness.store.appendReasoning(answer, StringView(u8"thought one"));
     harness.sync();
-    harness.arrange(900.0f, 400.0f);
+    harness.arrange(900.0f, 600.0f);
 
     chatui::MessageList *list = harness.ui->main()->messages();
     auto *first = static_cast<chatui::MessageView *>(list->child(0));
@@ -1692,8 +1712,10 @@ STD_TEST_SUITE(ChatUi) {
 
     STD_INSIST(userView->copyButton() != nullptr);
     STD_INSIST(answerView->copyButton() != nullptr);
-    STD_INSIST(!userView->copyButtonVisible());
+    STD_INSIST(userView->copyButtonVisible());
     STD_INSIST(answerView->copyButtonVisible());
+    STD_INSIST(userView->editButtonVisible());
+    STD_INSIST(answerView->regenerateButtonVisible());
 
     const cx::Rect answer = answerView->markdownView()->windowBounds();
     const cx::Rect button = answerView->copyButton()->windowBounds();
@@ -1742,13 +1764,147 @@ STD_TEST_SUITE(ChatUi) {
         liveList->child(liveList->childCount() - 1));
 
     STD_INSIST(!liveView->copyButtonVisible());
+    STD_INSIST(!liveView->regenerateButtonVisible());
     STD_INSIST(liveView->copyButton()->windowBounds().w == 0.0f);
 
     liveList->setStreaming(false);
     live.sync();
     live.arrange(900.0f, 500.0f);
     STD_INSIST(liveView->copyButtonVisible());
+    STD_INSIST(liveView->regenerateButtonVisible());
     STD_INSIST(liveView->copyButton()->windowBounds().w > 0.0f);
+  }
+
+  STD_TEST(UserCopyButtonCopiesThePrompt) {
+    Harness harness;
+    cx::clipboard().install(nullptr, nullptr, nullptr);
+    cx::clipboard().set(cx::StringView());
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"copy this prompt"));
+    harness.sync();
+    harness.arrange(900.0f, 500.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *userView = static_cast<chatui::MessageView *>(list->child(0));
+
+    STD_INSIST(userView->copyButton() != nullptr);
+    STD_INSIST(userView->copyButtonVisible());
+    STD_INSIST(userView->editButton() != nullptr);
+    STD_INSIST(userView->editButtonVisible());
+    STD_INSIST(userView->copyButton()->Label() == StringView(u8"Copy"));
+    STD_INSIST(userView->copyButton()->windowBounds().w > 0.0f);
+    STD_INSIST(userView->editButton()->windowBounds().w > 0.0f);
+
+    harness.click(userView->copyButton());
+    STD_INSIST(cx::clipboard().text() == StringView(u8"copy this prompt"));
+
+    auto *copyButton =
+        static_cast<chatui::CopyAnswerButton *>(userView->copyButton());
+    STD_INSIST(copyButton->copied());
+  }
+
+  STD_TEST(EditsAnOldPromptAndDropsTheTurnsAfterIt) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"first prompt"));
+    harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"old answer"));
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"second prompt"));
+    harness.store.addMessage(0, chat::Role::Assistant,
+                             StringView(u8"second answer"));
+    harness.sync();
+    harness.arrange(900.0f, 600.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *first = static_cast<chatui::MessageView *>(list->child(0));
+
+    STD_INSIST(first->editButton() != nullptr);
+    harness.click(first->editButton());
+    STD_INSIST(first->isEditing());
+    STD_INSIST(!first->copyButtonVisible());
+    STD_INSIST(!first->editButtonVisible());
+    STD_INSIST(first->editor() != nullptr);
+    STD_INSIST(first->editor()->Value() == StringView(u8"first prompt"));
+
+    harness.arrange(900.0f, 600.0f);
+
+    first->editor()->setValue(StringView(u8"edited prompt"));
+    harness.click(first->saveEditButton());
+
+    STD_INSIST(harness.actions.edits == 1);
+    STD_INSIST(StringView(harness.actions.lastEdit) ==
+               StringView(u8"edited prompt"));
+    STD_INSIST(!first->isEditing());
+    STD_INSIST(harness.store.activeConversation()->messages.length() == 1);
+    STD_INSIST(StringView(harness.store.activeConversation()->messages[0]->text) ==
+               StringView(u8"edited prompt"));
+
+    harness.sync();
+    harness.arrange(900.0f, 600.0f);
+    STD_INSIST(list->childCount() == 1);
+
+    // Cancel leaves the prompt untouched; a blank draft cannot be sent.
+    harness.click(first->editButton());
+    harness.arrange(900.0f, 600.0f);
+    first->editor()->setValue(StringView(u8"discard me"));
+    harness.click(first->cancelEditButton());
+    STD_INSIST(!first->isEditing());
+    STD_INSIST(harness.actions.edits == 1);
+    STD_INSIST(StringView(harness.store.activeConversation()->messages[0]->text) ==
+               StringView(u8"edited prompt"));
+
+    harness.arrange(900.0f, 600.0f);
+    harness.click(first->editButton());
+    harness.arrange(900.0f, 600.0f);
+    first->editor()->setValue(StringView(u8"   "));
+    harness.click(first->saveEditButton());
+    STD_INSIST(first->isEditing());
+    STD_INSIST(harness.actions.edits == 1);
+    harness.click(first->cancelEditButton());
+  }
+
+  STD_TEST(RegeneratesAnAssistantAnswerFromItsQuestion) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"question"));
+    harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"old answer"));
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"follow up"));
+    harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"later"));
+    harness.sync();
+    harness.arrange(900.0f, 600.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *answer = static_cast<chatui::MessageView *>(list->child(1));
+
+    STD_INSIST(answer->regenerateButton() != nullptr);
+    STD_INSIST(answer->regenerateButtonVisible());
+    STD_INSIST(answer->regenerateButton()->Label() == StringView(u8"Regenerate"));
+    STD_INSIST(answer->regenerateButton()->windowBounds().w > 0.0f);
+
+    harness.click(answer->regenerateButton());
+
+    STD_INSIST(harness.actions.regenerates == 1);
+    STD_INSIST(harness.store.activeConversation()->messages.length() == 1);
+    STD_INSIST(harness.store.activeConversation()->messages[0]->role ==
+               chat::Role::User);
+  }
+
+  STD_TEST(EscapeCancelsInlinePromptEditing) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"original"));
+    harness.sync();
+    harness.arrange(900.0f, 500.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *view = static_cast<chatui::MessageView *>(list->child(0));
+
+    harness.click(view->editButton());
+    STD_INSIST(view->isEditing());
+    harness.arrange(900.0f, 500.0f);
+    view->editor()->focus();
+    harness.key(cx::Key::Escape);
+    STD_INSIST(!view->isEditing());
+    STD_INSIST(harness.actions.edits == 0);
   }
 
   STD_TEST(ComposerMouseSelectionAndOutsideReleaseWork) {

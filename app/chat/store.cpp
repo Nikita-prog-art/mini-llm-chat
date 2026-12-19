@@ -375,6 +375,77 @@ void ChatStore::removeLastMessage(u32 chatIndex) {
   bump();
 }
 
+bool ChatStore::editMessage(Message *message, stl::StringView text) {
+  Conversation *conversation = activeConversation();
+
+  if (conversation == nullptr || message == nullptr) {
+    return false;
+  }
+
+  size_t index = conversation->messages.length();
+
+  for (size_t i = 0; i < conversation->messages.length(); ++i) {
+    if (conversation->messages[i] == message) {
+      index = i;
+      break;
+    }
+  }
+
+  if (index >= conversation->messages.length() ||
+      message->role != Role::User) {
+    return false;
+  }
+
+  const stl::StringView trimmed = text.stripSpace();
+
+  if (trimmed.empty()) {
+    return false;
+  }
+
+  message->text.assign(trimmed);
+
+  while (conversation->messages.length() > index + 1) {
+    conversation->messages.popBack();
+  }
+
+  conversation->lastActivity = ++activity_;
+  bump();
+
+  return true;
+}
+
+bool ChatStore::removeAssistantReply(Message *message) {
+  Conversation *conversation = activeConversation();
+
+  if (conversation == nullptr || message == nullptr) {
+    return false;
+  }
+
+  size_t index = conversation->messages.length();
+
+  for (size_t i = 0; i < conversation->messages.length(); ++i) {
+    if (conversation->messages[i] == message) {
+      index = i;
+      break;
+    }
+  }
+
+  if (index >= conversation->messages.length() || index == 0 ||
+      message->role != Role::Assistant ||
+      conversation->messages[index - 1]->role != Role::User) {
+    return false;
+  }
+
+  while (conversation->messages.length() > index) {
+    conversation->messages.popBack();
+  }
+
+  conversation->lastActivity = ++activity_;
+  bump();
+
+  return true;
+}
+
 Message *ChatStore::lastMessage(u32 chatIndex) noexcept {
   Conversation *conversation = at(chatIndex);
 

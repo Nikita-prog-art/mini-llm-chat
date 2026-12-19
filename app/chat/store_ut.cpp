@@ -228,6 +228,44 @@ STD_TEST_SUITE(ChatStore) {
     remove(".tmp/store_ut.json");
   }
 
+  STD_TEST(EditMessageDropsLaterTurnsAndRejectsInvalidTargets) {
+    chat::ChatStore store;
+    chat::Message *first =
+        store.addMessage(0, chat::Role::User, StringView(u8"first"));
+    chat::Message *answer =
+        store.addMessage(0, chat::Role::Assistant, StringView(u8"answer"));
+    store.addMessage(0, chat::Role::User, StringView(u8"second"));
+    store.addMessage(0, chat::Role::Assistant, StringView(u8"later"));
+
+    STD_INSIST(!store.editMessage(answer, StringView(u8"not a user")));
+    STD_INSIST(!store.editMessage(first, StringView(u8"   ")));
+    STD_INSIST(store.editMessage(first, StringView(u8"edited")));
+
+    STD_INSIST(store.activeConversation()->messages.length() == 1);
+    STD_INSIST(StringView(store.activeConversation()->messages[0]->text) ==
+               StringView(u8"edited"));
+  }
+
+  STD_TEST(RemoveAssistantReplyKeepsTheQuestionAndEarlierHistory) {
+    chat::ChatStore store;
+    chat::Message *user =
+        store.addMessage(0, chat::Role::User, StringView(u8"question"));
+    chat::Message *answer =
+        store.addMessage(0, chat::Role::Assistant, StringView(u8"old"));
+    store.addMessage(0, chat::Role::User, StringView(u8"next"));
+    store.addMessage(0, chat::Role::Assistant, StringView(u8"later"));
+
+    STD_INSIST(!store.removeAssistantReply(user));
+    STD_INSIST(store.removeAssistantReply(answer));
+    STD_INSIST(store.activeConversation()->messages.length() == 1);
+    STD_INSIST(store.activeConversation()->messages[0] == user);
+
+    chat::Message *last = store.addMessage(
+        0, chat::Role::Assistant, StringView(u8"another"));
+    STD_INSIST(store.removeAssistantReply(last));
+    STD_INSIST(store.activeConversation()->messages.length() == 1);
+  }
+
   STD_TEST(LoadRejectsOutOfRangeNumbers) {
     const stl::StringView path(u8".tmp/store_ut_out_of_range.json");
     FILE *file = fopen(".tmp/store_ut_out_of_range.json", "wb");

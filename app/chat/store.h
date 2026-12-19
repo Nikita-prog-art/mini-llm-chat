@@ -153,6 +153,15 @@ public:
   // was stopped before it produced any text.
   void removeLastMessage(u32 chatIndex);
 
+  // Replaces a user prompt in place and drops every later turn; the caller
+  // starts a fresh reply from the edited history. Returns false for a blank
+  // edit or a message that is not a user prompt of the active chat.
+  bool editMessage(Message *message, stl::StringView text);
+
+  // Removes an assistant reply and every later turn so the caller can add a
+  // fresh streaming placeholder for the same question.
+  bool removeAssistantReply(Message *message);
+
   Message *lastMessage(u32 chatIndex) noexcept;
 
   // Sets the title from the first line of `text` when the conversation has

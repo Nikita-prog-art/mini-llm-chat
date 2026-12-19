@@ -634,6 +634,72 @@ void CopyAnswerButton::paint(cx::DrawList &out) const {
   out.round(cx::Rect{iconX + 1.5f, iconY + 5.5f, 6.0f, 8.0f}, 1.0f, fill);
 }
 
+namespace {
+void paintActionGlyph(cx::DrawList &out, cx::Rect box, bool hovered,
+                      bool focused, bool disabled, stl::StringView glyph) {
+  const cx::Theme &theme = cx::bricksTheme();
+  const bool active = (hovered || focused) && !disabled;
+  const cx::Color ink = disabled
+                            ? palette::caption
+                            : (active ? palette::secondary : palette::tertiary);
+
+  if (focused && !disabled) {
+    out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f,
+                       box.h + 4.0f},
+              box.h * 0.5f + 2.0f, theme.focusRing);
+  }
+  if (active) {
+    out.round(box, box.h * 0.5f,
+              cx::blend(palette::pageBackground, palette::text, 0.06f));
+  }
+
+  const cx::TextBackend &backend = cx::bricksTextBackend();
+  const cx::TextStyle style{16.0f};
+  const cx::TextMetrics metrics = backend.metrics(style);
+  const f32 width = backend.measure(glyph, style);
+  const f32 top = box.y + (box.h > metrics.lineHeight
+                               ? (box.h - metrics.lineHeight) * 0.5f
+                               : 0.0f);
+
+  out.text(cx::Point{box.x + (box.w - width) * 0.5f, top + metrics.ascent},
+           glyph, ink, style);
+}
+} // namespace
+
+EditButton::EditButton() noexcept {
+  setLabel(cx::StringView(u8"Edit"));
+}
+
+cx::Size EditButton::measureContent(cx::Constraints constraints) const {
+  return cx::clampSize(cx::Size{copyButtonWidth, copyButtonHeight},
+                       constraints);
+}
+
+void EditButton::paint(cx::DrawList &out) const {
+  const cx::ViewRoot *owner = root();
+  const bool hovered = owner != nullptr && owner->hovered() == this;
+
+  paintActionGlyph(out, bounds(), hovered, focused(), Disabled(),
+                   stl::StringView(u8"\xE2\x9C\x8E"));
+}
+
+RegenerateButton::RegenerateButton() noexcept {
+  setLabel(cx::StringView(u8"Regenerate"));
+}
+
+cx::Size RegenerateButton::measureContent(cx::Constraints constraints) const {
+  return cx::clampSize(cx::Size{copyButtonWidth, copyButtonHeight},
+                       constraints);
+}
+
+void RegenerateButton::paint(cx::DrawList &out) const {
+  const cx::ViewRoot *owner = root();
+  const bool hovered = owner != nullptr && owner->hovered() == this;
+
+  paintActionGlyph(out, bounds(), hovered, focused(), Disabled(),
+                   stl::StringView(u8"\xE2\x86\xBB"));
+}
+
 ModelPill::ModelPill() noexcept {
   setLabel(cx::StringView());
 }
@@ -988,6 +1054,24 @@ void Sidebar::arrangeContent(cx::Rect content) {
 
 // ---- MessageView ---------------------------------------------------------
 
+namespace {
+class MessageEditArea : public cx::TextArea {
+public:
+  void setCancelTarget(MessageView *view) noexcept { view_ = view; }
+
+  bool onKeyDown(cx::Event const &event) override {
+    if (event.key == cx::Key::Escape && view_ != nullptr) {
+      view_->cancelEditing();
+      return true;
+    }
+    return cx::TextArea::onKeyDown(event);
+  }
+
+private:
+  MessageView *view_ = nullptr;
+};
+} // namespace
+
 MessageView::MessageView() noexcept = default;
 
 MessageView::~MessageView() = default;
@@ -1002,10 +1086,27 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   markdownView_ = root.make<cx::MarkdownView>();
   thought_ = root.make<ThoughtButton>();
   copy_ = root.make<CopyAnswerButton>();
+  edit_ = root.make<EditButton>();
+  regenerate_ = root.make<RegenerateButton>();
+  auto *editArea = root.make<MessageEditArea>();
+  editArea->setCancelTarget(this);
+  editor_ = editArea;
+  cancelEdit_ = root.make<SecondaryButton>();
+  saveEdit_ = root.make<cx::Button>();
 
   thought_->setClick(cx::actionOf(this, &MessageView::toggleReasoning));
   thought_->setCollapsed(reasoningCollapsed_);
   copy_->setClick(cx::actionOf(this, &MessageView::copyAnswer));
+  edit_->setClick(cx::actionOf(this, &MessageView::beginEdit));
+  regenerate_->setClick(cx::actionOf(this, &MessageView::regenerate));
+  editor_->setFlat(true);
+  editor_->setRows(2);
+  editor_->setMaxHeight(200.0f);
+  editor_->setSubmit(cx::actionOf(this, &MessageView::submitEdit));
+  cancelEdit_->setLabel(cx::StringView(u8"Cancel"));
+  cancelEdit_->setClick(cx::actionOf(this, &MessageView::cancelEdit));
+  saveEdit_->setLabel(cx::StringView(u8"Send"));
+  saveEdit_->setClick(cx::actionOf(this, &MessageView::submitEdit));
   reasoning_->setMuted(true);
 
   if (system_) {
@@ -1017,6 +1118,11 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   addChild(text_);
   addChild(markdownView_);
   addChild(copy_);
+  addChild(edit_);
+  addChild(regenerate_);
+  addChild(editor_);
+  addChild(cancelEdit_);
+  addChild(saveEdit_);
 
   refresh();
 }
@@ -1027,6 +1133,10 @@ void MessageView::bind(cx::ViewRoot &root, chat::Message *message) {
     return;
   }
 
+  if (message_ != message || message == nullptr ||
+      message->role != chat::Role::User) {
+    editing_ = false;
+  }
   message_ = message;
   user_ = message != nullptr && message->role == chat::Role::User;
   system_ = message != nullptr && message->role == chat::Role::System;
@@ -1035,6 +1145,7 @@ void MessageView::bind(cx::ViewRoot &root, chat::Message *message) {
     text_->setMuted(system_);
   }
 
+  setBusy(busy_);
   refresh();
 }
 
@@ -1058,11 +1169,14 @@ void MessageView::refresh() {
   const stl::StringView wantedReasoning(message_->reasoning);
   const bool reasoningPresent =
       !message_->reasoning.empty() && !user_;
-  const bool wantCopy =
-      !user_ && !system_ && markdown_ && !message_->text.empty();
+  const bool wantCopy = !system_ && !editing_ &&
+                        (user_ || markdown_) && !message_->text.empty();
+  const bool wantEdit = user_ && !system_ && !editing_;
+  const bool wantRegenerate = !user_ && !system_ && markdown_;
   const bool changed =
       rich_ != useRich || hasReasoning_ != reasoningPresent ||
-      showCopy_ != wantCopy || text_->Text() != wantedText ||
+      showCopy_ != wantCopy || showEdit_ != wantEdit ||
+      showRegenerate_ != wantRegenerate || text_->Text() != wantedText ||
       markdownView_->Text() != wantedMarkdown ||
       reasoning_->Text() != wantedReasoning;
 
@@ -1086,6 +1200,9 @@ void MessageView::refresh() {
   reasoning_->setText(wantedReasoning);
   hasReasoning_ = reasoningPresent;
   showCopy_ = wantCopy;
+  showEdit_ = wantEdit;
+  showRegenerate_ = wantRegenerate;
+  setBusy(busy_);
   invalidate();
 }
 
@@ -1099,6 +1216,95 @@ void MessageView::copyAnswer() {
   if (copy_ != nullptr) {
     copy_->markCopied();
   }
+}
+
+void MessageView::setApp(AppActions *app) noexcept {
+  app_ = app;
+}
+
+void MessageView::setBusy(bool busy) {
+  busy_ = busy;
+
+  if (edit_ != nullptr) {
+    edit_->setDisabled(busy_);
+  }
+  if (regenerate_ != nullptr) {
+    regenerate_->setDisabled(busy_);
+  }
+  if (editor_ != nullptr) {
+    editor_->setDisabled(busy_);
+  }
+  if (cancelEdit_ != nullptr) {
+    cancelEdit_->setDisabled(busy_);
+  }
+  if (saveEdit_ != nullptr) {
+    saveEdit_->setDisabled(busy_);
+  }
+}
+
+void MessageView::beginEdit() {
+  if (busy_ || !user_ || message_ == nullptr || editor_ == nullptr) {
+    return;
+  }
+
+  editor_->setValue(stl::StringView(message_->text));
+  editing_ = true;
+  refresh();
+  editor_->focus();
+  invalidate();
+}
+
+void MessageView::cancelEdit() {
+  if (!editing_) {
+    return;
+  }
+
+  editing_ = false;
+
+  if (editor_ != nullptr) {
+    editor_->blur();
+  }
+  refresh();
+  invalidate();
+}
+
+void MessageView::submitEdit() {
+  if (!editing_ || busy_ || app_ == nullptr || message_ == nullptr ||
+      editor_ == nullptr) {
+    return;
+  }
+
+  if (editor_->Value().stripSpace().empty()) {
+    return;
+  }
+
+  if (!app_->editMessage(message_, stl::StringView(editor_->Value()))) {
+    return;
+  }
+
+  editing_ = false;
+  editor_->blur();
+  refresh();
+  invalidate();
+}
+
+void MessageView::regenerate() {
+  if (busy_ || app_ == nullptr || message_ == nullptr) {
+    return;
+  }
+
+  (void)app_->regenerateMessage(message_);
+}
+
+cx::f32 MessageView::editorHeightFor(cx::f32 width) const {
+  const f32 innerWidth =
+      width > 2.0f * 12.0f ? width - 2.0f * 12.0f : 1.0f;
+  const f32 editorHeight =
+      editor_ != nullptr ? measureHeight(editor_, innerWidth) : 0.0f;
+  const f32 buttonHeight =
+      cancelEdit_ != nullptr ? measureHeight(cancelEdit_, 80.0f) : 0.0f;
+
+  return 2.0f * 12.0f + editorHeight + 10.0f + buttonHeight;
 }
 
 void MessageView::setMarkdown(bool markdown) {
@@ -1157,15 +1363,23 @@ cx::Size MessageView::measureContent(cx::Constraints constraints) const {
                                    : constraints.maxWidth;
 
   if (user_) {
+    if (editing_) {
+      return cx::clampSize(cx::Size{width, editorHeightFor(width)},
+                           constraints);
+    }
+
     const f32 bubbleWidth = bubbleWidthFor(width);
     const f32 inner = bubbleWidth > 2.0f * bubblePaddingX
                           ? bubbleWidth - 2.0f * bubblePaddingX
                           : 1.0f;
     const f32 textHeight =
         text_->measure(cx::Constraints{inner, cx::unboundedSize}).h;
+    const bool actions = showCopy_ || showEdit_;
+    const f32 actionsHeight = actions ? 6.0f + copyButtonHeight : 0.0f;
 
     return cx::clampSize(
-        cx::Size{width, textHeight + 2.0f * bubblePaddingY}, constraints);
+        cx::Size{width, textHeight + 2.0f * bubblePaddingY + actionsHeight},
+        constraints);
   }
 
   f32 height = 0.0f;
@@ -1191,7 +1405,7 @@ cx::Size MessageView::measureContent(cx::Constraints constraints) const {
 
   height += measureHeight(answer, width > 1.0f ? width : 1.0f);
 
-  if (showCopy_) {
+  if (showCopy_ || showRegenerate_) {
     height += answerCopyGap + copyButtonHeight;
   }
 
@@ -1205,10 +1419,65 @@ void MessageView::arrangeContent(cx::Rect content) {
   }
 
   origin_ = cx::Point{content.x, content.y};
+  bubble_ = cx::Rect{};
+  thoughtRect_ = cx::Rect{};
+  reasoningRect_ = cx::Rect{};
+  copyRect_ = cx::Rect{};
+  editRect_ = cx::Rect{};
+  regenerateRect_ = cx::Rect{};
+  editorCard_ = cx::Rect{};
+
+  const auto hide = [](cx::View *view) {
+    if (view != nullptr) {
+      view->arrange(cx::Rect{});
+    }
+  };
 
   if (user_) {
+    if (editing_) {
+      editorCard_ = content;
+
+      const f32 pad = 12.0f;
+      const f32 innerWidth =
+          content.w > 2.0f * pad ? content.w - 2.0f * pad : 1.0f;
+      const f32 editorHeight =
+          editor_ != nullptr ? measureHeight(editor_, innerWidth) : 0.0f;
+      const f32 buttonHeight =
+          cancelEdit_ != nullptr ? measureHeight(cancelEdit_, 80.0f) : 0.0f;
+      const f32 saveWidth = 76.0f;
+      const f32 cancelWidth = 84.0f;
+      const f32 gap = 8.0f;
+      const f32 right = content.x + content.w - pad;
+      const f32 buttonsY = content.y + content.h - pad - buttonHeight;
+
+      if (editor_ != nullptr) {
+        editor_->arrange(cx::Rect{content.x + pad, content.y + pad,
+                                  innerWidth, editorHeight});
+      }
+      if (saveEdit_ != nullptr) {
+        saveEdit_->arrange(cx::Rect{right - saveWidth, buttonsY, saveWidth,
+                                    buttonHeight});
+      }
+      if (cancelEdit_ != nullptr) {
+        cancelEdit_->arrange(cx::Rect{right - saveWidth - gap - cancelWidth,
+                                      buttonsY, cancelWidth, buttonHeight});
+      }
+
+      hide(thought_);
+      hide(reasoning_);
+      hide(text_);
+      hide(markdownView_);
+      hide(copy_);
+      hide(edit_);
+      hide(regenerate_);
+      return;
+    }
+
+    const bool actions = showCopy_ || showEdit_;
+    const f32 actionsHeight = actions ? 6.0f + copyButtonHeight : 0.0f;
+    const f32 bubbleHeight =
+        content.h > actionsHeight ? content.h - actionsHeight : content.h;
     const f32 bubbleWidth = bubbleWidthFor(content.w);
-    const f32 bubbleHeight = content.h;
 
     bubble_ = cx::Rect{content.x + content.w - bubbleWidth, content.y,
                        bubbleWidth, bubbleHeight};
@@ -1219,12 +1488,40 @@ void MessageView::arrangeContent(cx::Rect content) {
         bubble_.h - 2.0f * bubblePaddingY};
 
     text_->arrange(inner);
-    thought_->arrange(cx::Rect{});
-    reasoning_->arrange(cx::Rect{});
-    markdownView_->arrange(cx::Rect{});
-    copy_->arrange(cx::Rect{});
-    copyRect_ = cx::Rect{};
+    hide(thought_);
+    hide(reasoning_);
+    hide(markdownView_);
+    hide(regenerate_);
+    hide(editor_);
+    hide(cancelEdit_);
+    hide(saveEdit_);
 
+    const u32 actionCount = (showCopy_ ? 1u : 0u) + (showEdit_ ? 1u : 0u);
+    const f32 gap = 6.0f;
+    const f32 total = static_cast<f32>(actionCount) * copyButtonWidth +
+                      (actionCount > 1 ? gap : 0.0f);
+    f32 actionX = content.x + content.w - total;
+    const f32 actionY = bubble_.y + bubble_.h + 6.0f;
+
+    if (copy_ != nullptr) {
+      if (showCopy_) {
+        copyRect_ = cx::Rect{actionX, actionY, copyButtonWidth,
+                             copyButtonHeight};
+        copy_->arrange(copyRect_);
+        actionX += copyButtonWidth + gap;
+      } else {
+        hide(copy_);
+      }
+    }
+    if (edit_ != nullptr) {
+      if (showEdit_) {
+        editRect_ = cx::Rect{actionX, actionY, copyButtonWidth,
+                             copyButtonHeight};
+        edit_->arrange(editRect_);
+      } else {
+        hide(edit_);
+      }
+    }
     return;
   }
 
@@ -1269,16 +1566,37 @@ void MessageView::arrangeContent(cx::Rect content) {
   answer->arrange(cx::Rect{content.x, y, content.w, answerHeight});
   plain->arrange(cx::Rect{});
 
-  if (copy_ != nullptr) {
-    if (showCopy_ && !user_) {
-      copyRect_ = cx::Rect{content.x - 6.0f,
-                           y + answerHeight + answerCopyGap,
-                           copyButtonWidth, copyButtonHeight};
-      copy_->arrange(copyRect_);
-    } else {
-      copyRect_ = cx::Rect{};
-      copy_->arrange(cx::Rect{});
+  hide(edit_);
+  hide(editor_);
+  hide(cancelEdit_);
+  hide(saveEdit_);
+
+  if (showCopy_ || showRegenerate_) {
+    y += answerHeight + answerCopyGap;
+
+    f32 actionX = content.x - 6.0f;
+
+    if (copy_ != nullptr) {
+      if (showCopy_) {
+        copyRect_ = cx::Rect{actionX, y, copyButtonWidth, copyButtonHeight};
+        copy_->arrange(copyRect_);
+        actionX += copyButtonWidth + 6.0f;
+      } else {
+        hide(copy_);
+      }
     }
+    if (regenerate_ != nullptr) {
+      if (showRegenerate_) {
+        regenerateRect_ = cx::Rect{actionX, y, copyButtonWidth,
+                                   copyButtonHeight};
+        regenerate_->arrange(regenerateRect_);
+      } else {
+        hide(regenerate_);
+      }
+    }
+  } else {
+    hide(copy_);
+    hide(regenerate_);
   }
 }
 
@@ -1295,6 +1613,15 @@ void MessageView::paint(cx::DrawList &out) const {
   const f32 dy = own.y - origin_.y;
 
   if (user_) {
+    if (editing_) {
+      const cx::Rect card = cx::Rect{editorCard_.x + dx, editorCard_.y + dy,
+                                     editorCard_.w, editorCard_.h};
+
+      out.round(card, 22.0f, palette::pillBorder);
+      out.round(card.inset(1.0f), 21.0f, palette::pageBackground);
+      return;
+    }
+
     out.round(cx::Rect{bubble_.x + dx, bubble_.y + dy, bubble_.w, bubble_.h},
               20.0f, palette::bubble);
 
@@ -1400,6 +1727,8 @@ MessageList::~MessageList() = default;
 
 void MessageList::build(cx::ViewRoot &root) { root_ = &root; }
 
+void MessageList::setApp(AppActions *app) noexcept { app_ = app; }
+
 void MessageList::sync(chat::ChatStore &store) {
   if (root_ == nullptr) {
     return;
@@ -1445,7 +1774,9 @@ void MessageList::sync(chat::ChatStore &store) {
     }
 
     bubble->setScrollOwner(this);
+    bubble->setApp(app_);
     bubble->bind(*root_, message);
+    bubble->setBusy(streaming_);
 
     const bool isLive =
         message->role == chat::Role::Assistant &&
@@ -1510,6 +1841,14 @@ void MessageList::setStreaming(bool streaming) {
 
   streaming_ = streaming;
 
+  for (size_t i = 0; i < childCount(); ++i) {
+    auto *message = static_cast<MessageView *>(child(i));
+
+    if (message != nullptr) {
+      message->setBusy(streaming_);
+    }
+  }
+
   if (!streaming_ && live_ != nullptr) {
     live_->setMarkdown(true);
   }
@@ -1538,7 +1877,7 @@ void MessageList::collectSelectable(
   for (size_t i = 0; i < childCount(); ++i) {
     auto *message = static_cast<MessageView *>(child(i));
 
-    if (message == nullptr) {
+    if (message == nullptr || message->editing_) {
       continue;
     }
 
@@ -2950,6 +3289,7 @@ void MainPane::build(cx::ViewRoot &root, AppActions *app) {
 
   messages_ = root.make<MessageList>();
   messages_->build(root);
+  messages_->setApp(app);
 
   settings_ = root.make<SettingsPane>();
   settings_->build(root, app, app->store());

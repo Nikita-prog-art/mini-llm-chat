@@ -124,6 +124,18 @@ struct AppActions {
   virtual void submit() = 0;
   virtual void stop() = 0;
 
+  // Message actions: replace a user prompt and resend from it, or discard a
+  // completed assistant answer and ask again from the same history.
+  virtual bool editMessage(chat::Message *message, stl::StringView text) {
+    (void)message;
+    (void)text;
+    return false;
+  }
+  virtual bool regenerateMessage(chat::Message *message) {
+    (void)message;
+    return false;
+  }
+
   // Applied from the settings pane.
   virtual void applySettings(stl::StringView title,
                              stl::StringView systemPrompt) = 0;
@@ -261,6 +273,24 @@ public:
 
 private:
   u64 copiedUntilUs_ = 0;
+};
+
+// The small "Edit" action under a user prompt.
+class EditButton : public cx::Button {
+public:
+  EditButton() noexcept;
+
+  cx::Size measureContent(cx::Constraints constraints) const override;
+  void paint(cx::DrawList &out) const override;
+};
+
+// The small "Regenerate" action under a completed assistant answer.
+class RegenerateButton : public cx::Button {
+public:
+  RegenerateButton() noexcept;
+
+  cx::Size measureContent(cx::Constraints constraints) const override;
+  void paint(cx::DrawList &out) const override;
 };
 
 // A picker chip in the composer: the active model or the reasoning effort.
@@ -403,6 +433,11 @@ public:
   // a collapsible block opening/closing.
   void setScrollOwner(cx::Scroll *scroll) noexcept;
 
+  // The controller whose message actions the buttons invoke; MainPane wires
+  // this through MessageList.
+  void setApp(AppActions *app) noexcept;
+  void setBusy(bool busy);
+
   cx::Paragraph *textView() const noexcept { return text_; }
   cx::Paragraph *reasoningView() const noexcept { return reasoning_; }
   cx::MarkdownView *markdownView() const noexcept { return markdownView_; }
@@ -410,6 +445,19 @@ public:
   bool copyButtonVisible() const noexcept {
     return showCopy_ && copy_ != nullptr;
   }
+  cx::Button *editButton() const noexcept { return edit_; }
+  bool editButtonVisible() const noexcept {
+    return showEdit_ && edit_ != nullptr;
+  }
+  cx::Button *regenerateButton() const noexcept { return regenerate_; }
+  bool regenerateButtonVisible() const noexcept {
+    return showRegenerate_ && regenerate_ != nullptr;
+  }
+  cx::TextArea *editor() const noexcept { return editor_; }
+  cx::Button *cancelEditButton() const noexcept { return cancelEdit_; }
+  cx::Button *saveEditButton() const noexcept { return saveEdit_; }
+  bool isEditing() const noexcept { return editing_; }
+  void cancelEditing() { cancelEdit(); }
 
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
@@ -420,8 +468,13 @@ private:
   friend class MessageList;
 
   cx::f32 bubbleWidthFor(cx::f32 width) const;
+  cx::f32 editorHeightFor(cx::f32 width) const;
   void toggleReasoning();
   void copyAnswer();
+  void beginEdit();
+  void cancelEdit();
+  void submitEdit();
+  void regenerate();
 
   chat::Message *message_ = nullptr;
   cx::Paragraph *text_ = nullptr;
@@ -429,6 +482,12 @@ private:
   cx::MarkdownView *markdownView_ = nullptr;
   ThoughtButton *thought_ = nullptr;
   CopyAnswerButton *copy_ = nullptr;
+  EditButton *edit_ = nullptr;
+  RegenerateButton *regenerate_ = nullptr;
+  cx::TextArea *editor_ = nullptr;
+  cx::Button *cancelEdit_ = nullptr;
+  cx::Button *saveEdit_ = nullptr;
+  AppActions *app_ = nullptr;
   cx::Scroll *scrollOwner_ = nullptr;
   bool reasoningCollapsed_ = false;
   bool user_ = false;
@@ -436,11 +495,18 @@ private:
   bool system_ = false;
   bool markdown_ = false;
   bool rich_ = false;
+  bool editing_ = false;
+  bool busy_ = false;
   cx::Rect bubble_{};
   cx::Rect thoughtRect_{};
   cx::Rect reasoningRect_{};
   cx::Rect copyRect_{};
+  cx::Rect editRect_{};
+  cx::Rect regenerateRect_{};
+  cx::Rect editorCard_{};
   bool showCopy_ = false;
+  bool showEdit_ = false;
+  bool showRegenerate_ = false;
   // Arranged content origin: paint() translates the stored rectangles by the
   // ancestor scroll offset (bounds() carries it, the stored rects do not).
   cx::Point origin_{};
@@ -473,6 +539,7 @@ public:
   ~MessageList() override;
 
   void build(cx::ViewRoot &root);
+  void setApp(AppActions *app) noexcept;
 
   // Rebuilds every bubble for the active conversation of `store`.
   void sync(chat::ChatStore &store);
@@ -520,6 +587,7 @@ private:
   bool selectionTouchesLive() const noexcept;
 
   cx::ViewRoot *root_ = nullptr;
+  AppActions *app_ = nullptr;
   MessageView *live_ = nullptr;
   stl::Vector<MessageView *> spare_;
   bool streaming_ = false;

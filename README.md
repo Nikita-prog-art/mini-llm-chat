@@ -37,12 +37,17 @@ and a round send button.
   selection; right-clicking the composer opens Cut, Copy, Paste and Select all.
   Copy takes the visible text; a selected TeX formula copies its raw `$...$` /
   `$$...$$` source.
+* **Message actions** under each bubble: copy any prompt or answer, edit an old
+  prompt inline (Enter/Cancel to apply or discard, Shift+Enter for a newline),
+  and regenerate an assistant answer from its question. Editing or regenerating
+  starts a fresh request and drops the later turns in the current chat.
 * **Several conversations** in the sidebar, sorted newest-first by the last
   message activity (a new message or a freshly created chat moves to the top):
   new, select, delete (the row's `...` button opens a menu with Delete chat),
   auto-title from the first user message, rename in the settings pane.
-* **Model picker** filled from `GET /v1/models`, with the active model marked in
-  the list.
+* **Model and reasoning pickers** in the composer, filled from `GET /v1/models`
+  (models and their `reasoning_options`); the selected model and effort are
+  persisted and sent with each request.
 * **System prompt** (sent with every request) and the chat title, edited in the
   settings pane (see `docs/screenshot-settings.png`).
 * **Stop** while a response streams: the send button turns into `Stop` and the
@@ -330,11 +335,12 @@ They live in cxmol master and are built by this project from the submodule;
   (bidi included), but the editor's hit test and Up/Down target use the width of
   the logical prefix, which is exact for the LTR case and an approximation for
   mixed-direction paragraphs.
-* **Rendered answers are not interactive yet**: Markdown links are styled and
-  underlined but clicking one does not open a browser, and messages cannot be
-  edited or regenerated. Text selection copies visible text; TeX formulas are
-  atomic and copy their raw source. While a response streams, its text (and the
-  thought block) stays raw; Markdown+TeX is rendered once generation finishes.
+* **Links are not clickable yet**: Markdown links are styled and underlined but
+  clicking one does not open a browser. Text selection copies visible text; TeX
+  formulas are atomic and copy their raw source. While a response streams, its
+  text (and the thought block) stays raw; Markdown+TeX is rendered once
+  generation finishes. Editing or regenerating replaces the later turns of the
+  current chat; the chat demo's alternative-version switcher is not implemented.
 * Switching chats or clearing while a response streams stops that response.
 
 ## Acknowledgements
