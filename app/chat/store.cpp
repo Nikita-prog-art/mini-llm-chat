@@ -147,6 +147,7 @@ Message *makeMessage(stl::ObjPool *pool, Conversation *conversation, Role role,
   message->reasoning.bindPool(pool);
   message->id = conversation->nextMessageId++;
   message->role = role;
+  message->versionOwner = conversation;
 
   if (!text.empty()) {
     message->text.append(text.data(), text.length());
@@ -180,7 +181,38 @@ void removeFromAll(Conversation *conversation, Message *message) {
       conversation->allMessages.mut(j) = conversation->allMessages[j + 1];
     }
     conversation->allMessages.popBack();
+    message->versionOwner = nullptr;
     return;
+  }
+}
+
+void recomputeSiblingVersions(Conversation *conversation, Message *parent) {
+  u32 count = 0;
+  Message *previous = nullptr;
+
+  for (size_t i = 0; i < conversation->allMessages.length(); ++i) {
+    Message *candidate = conversation->allMessages[i];
+
+    if (candidate == nullptr || candidate->parent != parent) {
+      continue;
+    }
+
+    candidate->versionIndex = count;
+    candidate->versionPrevious = previous;
+    candidate->versionNext = nullptr;
+    if (previous != nullptr) {
+      previous->versionNext = candidate;
+    }
+    previous = candidate;
+    ++count;
+  }
+
+  for (size_t i = 0; i < conversation->allMessages.length(); ++i) {
+    Message *candidate = conversation->allMessages[i];
+
+    if (candidate != nullptr && candidate->parent == parent) {
+      candidate->versionCount = count == 0 ? 1 : count;
+    }
   }
 }
 } // namespace
@@ -373,6 +405,7 @@ Message *ChatStore::addMessage(u32 chatIndex, Role role, stl::StringView text) {
     conversation->selectedRoot = message;
   }
   conversation->messages.pushBack(message);
+  recomputeSiblingVersions(conversation, message->parent);
   conversation->lastActivity = ++activity_;
 
   if (role == Role::User) {
@@ -411,6 +444,11 @@ void ChatStore::clearMessages(u32 chatIndex) {
     return;
   }
 
+  for (size_t i = 0; i < conversation->allMessages.length(); ++i) {
+    if (conversation->allMessages[i] != nullptr) {
+      conversation->allMessages[i]->versionOwner = nullptr;
+    }
+  }
   conversation->messages.clear();
   conversation->allMessages.clear();
   conversation->selectedRoot = nullptr;
@@ -445,8 +483,10 @@ void ChatStore::removeLastMessage(u32 chatIndex) {
     conversation->selectedRoot = previous;
   }
 
+  Message *parent = message->parent;
   removeFromAll(conversation, message);
   rebuildPath(conversation);
+  recomputeSiblingVersions(conversation, parent);
   bump();
 }
 
@@ -487,6 +527,7 @@ bool ChatStore::editMessage(Message *message, stl::StringView text) {
   }
 
   rebuildPath(conversation);
+  recomputeSiblingVersions(conversation, edited->parent);
   conversation->lastActivity = ++activity_;
   bump();
 
@@ -523,85 +564,27 @@ Message *ChatStore::regenerateReply(Message *message) {
   reply->parent = question;
   question->selectedChild = reply;
   rebuildPath(conversation);
+  recomputeSiblingVersions(conversation, question);
   conversation->lastActivity = ++activity_;
   bump();
 
   return reply;
 }
 
-bool ChatStore::removeAssistantReply(Message *message) {
-  Conversation *conversation = activeConversation();
-
-  if (conversation == nullptr || message == nullptr) {
-    return false;
-  }
-
-  size_t index = conversation->messages.length();
-
-  for (size_t i = 0; i < conversation->messages.length(); ++i) {
-    if (conversation->messages[i] == message) {
-      index = i;
-      break;
-    }
-  }
-
-  if (index >= conversation->messages.length() || index == 0 ||
-      message->role != Role::Assistant ||
-      conversation->messages[index - 1]->role != Role::User) {
-    return false;
-  }
-
-  conversation->messages[index - 1]->selectedChild = nullptr;
-  rebuildPath(conversation);
-  conversation->lastActivity = ++activity_;
-  bump();
-
-  return true;
-}
-
 MessageVersions ChatStore::versionsOf(Message const *message) const noexcept {
   Conversation const *conversation = activeConversation();
 
-  if (conversation == nullptr || message == nullptr) {
-    return MessageVersions{};
-  }
-
-  u32 index = 0;
-  u32 count = 0;
-  Message *previous = nullptr;
-  Message *before = nullptr;
-  Message *after = nullptr;
-  bool found = false;
-
-  for (size_t i = 0; i < conversation->allMessages.length(); ++i) {
-    Message *candidate = conversation->allMessages[i];
-
-    if (candidate->parent != message->parent) {
-      continue;
-    }
-
-    if (candidate == message) {
-      found = true;
-      index = count;
-      before = previous;
-    } else if (found && after == nullptr) {
-      after = candidate;
-    }
-
-    previous = candidate;
-    ++count;
-  }
-
-  if (!found) {
+  if (conversation == nullptr || message == nullptr ||
+      message->versionOwner != conversation) {
     return MessageVersions{};
   }
 
   MessageVersions versions;
 
-  versions.index = index;
-  versions.count = count;
-  versions.previous = before;
-  versions.next = after;
+  versions.index = message->versionIndex;
+  versions.count = message->versionCount;
+  versions.previous = message->versionPrevious;
+  versions.next = message->versionNext;
 
   return versions;
 }
@@ -768,21 +751,36 @@ bool ChatStore::load(stl::StringView path) {
     return false;
   }
 
+  constexpr size_t maxStateFileBytes = 16u * 1024u * 1024u;
   stl::Buffer bytes;
   u8 chunk[8192];
+  bool tooLarge = false;
+  bool readFailed = false;
 
   for (;;) {
     const size_t read = fread(chunk, 1, sizeof(chunk), file);
 
     if (read != 0) {
+      if (bytes.used() > maxStateFileBytes ||
+          read > maxStateFileBytes - bytes.used()) {
+        tooLarge = true;
+        break;
+      }
       bytes.append(chunk, read);
     }
     if (read < sizeof(chunk)) {
+      if (ferror(file) != 0) {
+        readFailed = true;
+      }
       break;
     }
   }
 
   fclose(file);
+
+  if (tooLarge || readFailed) {
+    return false;
+  }
 
   JsonDoc doc(
       stl::StringView(static_cast<const u8 *>(bytes.data()), bytes.used()));
@@ -845,6 +843,10 @@ bool ChatStore::load(stl::StringView path) {
         if (conversation->lastActivity > activity_) {
           activity_ = conversation->lastActivity;
         }
+      } else {
+        // Files written before timestamps keep their saved array order: equal
+        // activities let the sidebar's stable sort leave them in that order.
+        conversation->lastActivity = 0;
       }
 
       if (JsonNode const *messages =
@@ -877,6 +879,7 @@ bool ChatStore::load(stl::StringView path) {
         stl::Vector<u64> parentIds;
         stl::Vector<u64> childIds;
         u64 maxId = 0;
+        bool invalidTree = false;
 
         for (u32 m = 0; m < messages->size(); ++m) {
           JsonNode const *item = messages->at(m);
@@ -912,8 +915,15 @@ bool ChatStore::load(stl::StringView path) {
           u64 childId = 0;
 
           if (treeFormat) {
-            if (!readId(item->member(stl::StringView(u8"id")), id)) {
+            if (!readId(item->member(stl::StringView(u8"id")), id) ||
+                id == 0) {
               id = maxId + 1;
+            }
+            for (size_t k = 0; k < ids.length(); ++k) {
+              if (ids[k] == id) {
+                invalidTree = true;
+                break;
+              }
             }
             (void)readId(item->member(stl::StringView(u8"parent")), parentId);
             (void)readId(
@@ -927,6 +937,7 @@ bool ChatStore::load(stl::StringView path) {
           }
 
           message->id = id;
+          message->versionOwner = conversation;
           ids.pushBack(id);
           parentIds.pushBack(parentId);
           childIds.pushBack(childId);
@@ -947,9 +958,49 @@ bool ChatStore::load(stl::StringView path) {
             return nullptr;
           };
 
+          bool valid = !invalidTree;
+
+          for (size_t k = 0; k < parsed.length() && valid; ++k) {
+            if (parentIds[k] != 0 &&
+                findById(parentIds[k]) == nullptr) {
+              valid = false;
+            }
+            if (childIds[k] != 0 &&
+                findById(childIds[k]) == nullptr) {
+              valid = false;
+            }
+          }
+
           for (size_t k = 0; k < parsed.length(); ++k) {
             parsed[k]->parent = findById(parentIds[k]);
             parsed[k]->selectedChild = findById(childIds[k]);
+          }
+          for (size_t k = 0; k < parsed.length() && valid; ++k) {
+            if (parsed[k]->selectedChild != nullptr &&
+                parsed[k]->selectedChild->parent != parsed[k]) {
+              valid = false;
+            }
+          }
+
+          for (size_t k = 0; k < parsed.length() && valid; ++k) {
+            size_t steps = 0;
+            for (Message *p = parsed[k]->parent;
+                 p != nullptr && steps <= parsed.length(); p = p->parent) {
+              ++steps;
+            }
+            if (steps > parsed.length()) {
+              valid = false;
+            }
+          }
+          for (size_t k = 0; k < parsed.length() && valid; ++k) {
+            size_t steps = 0;
+            for (Message *p = parsed[k]->selectedChild;
+                 p != nullptr && steps <= parsed.length(); p = p->selectedChild) {
+              ++steps;
+            }
+            if (steps > parsed.length()) {
+              valid = false;
+            }
           }
 
           u64 rootId = 0;
@@ -958,6 +1009,9 @@ bool ChatStore::load(stl::StringView path) {
           if (readId(entry->member(stl::StringView(u8"selected_root")),
                      rootId)) {
             root = findById(rootId);
+            if (rootId != 0 && root == nullptr) {
+              valid = false;
+            }
           }
           if (root == nullptr) {
             for (size_t k = 0; k < parsed.length(); ++k) {
@@ -967,19 +1021,33 @@ bool ChatStore::load(stl::StringView path) {
               }
             }
           }
-          conversation->selectedRoot = root;
 
-          u64 nextId = 0;
-
-          if (readId(entry->member(stl::StringView(u8"next_message_id")),
-                     nextId) &&
-              nextId > maxId) {
-            conversation->nextMessageId = nextId;
-          } else {
-            conversation->nextMessageId = maxId + 1;
-          }
-          if (conversation->nextMessageId == 0) {
+          if (!valid) {
+            // A corrupt but syntactically valid tree is kept as an empty chat
+            // rather than exposing duplicated/looping versions to the editor.
+            for (size_t k = 0; k < parsed.length(); ++k) {
+              if (parsed[k] != nullptr) {
+                parsed[k]->versionOwner = nullptr;
+              }
+            }
+            conversation->allMessages.clear();
+            conversation->selectedRoot = nullptr;
             conversation->nextMessageId = 1;
+          } else {
+            conversation->selectedRoot = root;
+
+            u64 nextId = 0;
+
+            if (readId(entry->member(stl::StringView(u8"next_message_id")),
+                       nextId) &&
+                nextId > maxId) {
+              conversation->nextMessageId = nextId;
+            } else {
+              conversation->nextMessageId = maxId + 1;
+            }
+            if (conversation->nextMessageId == 0) {
+              conversation->nextMessageId = 1;
+            }
           }
         } else {
           for (size_t k = 0; k < parsed.length(); ++k) {
@@ -991,6 +1059,12 @@ bool ChatStore::load(stl::StringView path) {
           conversation->selectedRoot =
               parsed.empty() ? nullptr : parsed[0];
           conversation->nextMessageId = parsed.length() + 1;
+        }
+
+        for (size_t k = 0; k < parsed.length(); ++k) {
+          if (parsed[k] != nullptr && parsed[k]->versionOwner == conversation) {
+            recomputeSiblingVersions(conversation, parsed[k]->parent);
+          }
         }
 
         rebuildPath(conversation);

@@ -265,6 +265,8 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
     }
   }
 
+  const bool timedOut = app.busy() && cx::nowUs() >= deadline;
+
   app.sync();
 
   app.ui()->arrange(cx::Rect{0.0f, 0.0f, host.size().w, host.size().h});
@@ -299,6 +301,15 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
          reinterpret_cast<const char *>(store.model().data()),
          static_cast<int>(app.statusText().length()),
          reinterpret_cast<const char *>(app.statusText().data()));
+
+  if (timedOut) {
+    fprintf(stderr, "chat: headless timed out after 120s\n");
+    return 1;
+  }
+  if (!send.empty() && app.chatRequestFailed()) {
+    fprintf(stderr, "chat: headless chat request failed\n");
+    return 1;
+  }
   return 0;
 }
 

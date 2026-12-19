@@ -261,26 +261,6 @@ STD_TEST_SUITE(ChatStore) {
                StringView(u8"edited"));
   }
 
-  STD_TEST(RemoveAssistantReplyKeepsTheQuestionAndEarlierHistory) {
-    chat::ChatStore store;
-    chat::Message *user =
-        store.addMessage(0, chat::Role::User, StringView(u8"question"));
-    chat::Message *answer =
-        store.addMessage(0, chat::Role::Assistant, StringView(u8"old"));
-    store.addMessage(0, chat::Role::User, StringView(u8"next"));
-    store.addMessage(0, chat::Role::Assistant, StringView(u8"later"));
-
-    STD_INSIST(!store.removeAssistantReply(user));
-    STD_INSIST(store.removeAssistantReply(answer));
-    STD_INSIST(store.activeConversation()->messages.length() == 1);
-    STD_INSIST(store.activeConversation()->messages[0] == user);
-
-    chat::Message *last = store.addMessage(
-        0, chat::Role::Assistant, StringView(u8"another"));
-    STD_INSIST(store.removeAssistantReply(last));
-    STD_INSIST(store.activeConversation()->messages.length() == 1);
-  }
-
   STD_TEST(BranchVersionsSurviveSaveAndLoad) {
     const stl::StringView path(u8".tmp/store_ut_branches.json");
     chat::ChatStore store;
@@ -441,6 +421,37 @@ STD_TEST_SUITE(ChatStore) {
     remove(".tmp/store_ut_garbage.json");
   }
 
+  STD_TEST(LoadRejectsDuplicateAndCyclicTrees) {
+    const stl::StringView path(u8".tmp/store_ut_bad_tree.json");
+    FILE *file = fopen(".tmp/store_ut_bad_tree.json", "wb");
+
+    STD_INSIST(file != nullptr);
+    fputs("{\"version\":1,\"model\":\"m\",\"system_prompt\":\"\","
+          "\"active\":0,\"chats\":[{\"title\":\"dup\",\"selected_root\":1,"
+          "\"messages\":[{\"id\":1,\"parent\":null,\"selected_child\":null,"
+          "\"role\":\"user\",\"text\":\"a\"},"
+          "{\"id\":1,\"parent\":null,\"selected_child\":null,"
+          "\"role\":\"assistant\",\"text\":\"b\"}]},"
+          "{\"title\":\"cycle\",\"selected_root\":1,"
+          "\"messages\":[{\"id\":1,\"parent\":2,\"selected_child\":2,"
+          "\"role\":\"user\",\"text\":\"c\"},"
+          "{\"id\":2,\"parent\":1,\"selected_child\":1,"
+          "\"role\":\"assistant\",\"text\":\"d\"}]}]}",
+          file);
+    fclose(file);
+
+    chat::ChatStore store;
+
+    STD_INSIST(store.load(path));
+    STD_INSIST(store.count() == 2);
+    STD_INSIST(store.at(0)->messages.empty());
+    STD_INSIST(store.at(0)->allMessages.empty());
+    STD_INSIST(store.at(1)->messages.empty());
+    STD_INSIST(store.at(1)->allMessages.empty());
+
+    remove(".tmp/store_ut_bad_tree.json");
+  }
+
   STD_TEST(LoadWithoutLastActivityStillWorks) {
     const stl::StringView path(u8".tmp/store_ut_legacy.json");
     FILE *file = fopen(".tmp/store_ut_legacy.json", "wb");
@@ -458,8 +469,9 @@ STD_TEST_SUITE(ChatStore) {
     STD_INSIST(store.count() == 2);
     STD_INSIST(StringView(store.at(0)->title) == StringView(u8"old"));
     STD_INSIST(StringView(store.at(1)->title) == StringView(u8"new"));
-    // Missing timestamps fall back to the saved array order.
-    STD_INSIST(store.at(1)->lastActivity > store.at(0)->lastActivity);
+    // Missing timestamps fall back to the saved array order: equal activities
+    // let the sidebar's stable sort keep old before new.
+    STD_INSIST(store.at(1)->lastActivity == store.at(0)->lastActivity);
 
     remove(".tmp/store_ut_legacy.json");
   }

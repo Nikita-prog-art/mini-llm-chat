@@ -533,8 +533,6 @@ STD_TEST_SUITE(ChatUi) {
     harness.arrange();
 
     // The old sidebar model panel is gone; selection moved into the pill.
-    STD_INSIST(harness.ui->sidebar()->modelButton(0) == nullptr);
-
     cx::DrawList full;
 
     STD_INSIST(harness.root.paint(full));
@@ -2053,6 +2051,128 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(restored->versionCountText() == StringView(u8"1 / 2"));
     STD_INSIST(restored->previousVersionButton()->Disabled());
     STD_INSIST(!restored->nextVersionButton()->Disabled());
+  }
+
+  STD_TEST(TranscriptContextMenuCtrlCUsesCopyNotSelectAll) {
+    Harness harness;
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"alpha beta"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    list->selectAllText();
+    list->copySelection();
+    const stl::Buffer expected(harness.root.clipboard().text());
+    STD_INSIST(!expected.empty());
+
+    auto *view = static_cast<chatui::MessageView *>(list->child(0));
+    const cx::Rect box = view->textView()->windowBounds();
+    const cx::Point point{box.x + 8.0f, box.y + 5.0f};
+
+    cx::Event event;
+    event.type = cx::EventType::MouseDown;
+    event.button = cx::MouseButton::Right;
+    event.pos = point;
+    STD_INSIST(harness.root.handle(event));
+    event.type = cx::EventType::MouseUp;
+    harness.root.handle(event);
+
+    chatui::ContextMenu *menu = harness.ui->contextMenu();
+    STD_INSIST(menu != nullptr && menu->isOpen());
+
+    harness.root.clipboard().set(cx::StringView());
+    harness.key(cx::Key::C, cx::Mods::Ctrl);
+
+    STD_INSIST(!menu->isOpen());
+    STD_INSIST(harness.root.clipboard().text() == StringView(expected));
+  }
+
+  STD_TEST(TranscriptContextMenuTabStaysInTheMenu) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"hello there"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    auto *view = static_cast<chatui::MessageView *>(
+        harness.ui->main()->messages()->child(0));
+    const cx::Rect box = view->textView()->windowBounds();
+    const cx::Point point{box.x + 8.0f, box.y + 5.0f};
+
+    cx::Event event;
+    event.type = cx::EventType::MouseDown;
+    event.button = cx::MouseButton::Right;
+    event.pos = point;
+    STD_INSIST(harness.root.handle(event));
+    event.type = cx::EventType::MouseUp;
+    harness.root.handle(event);
+
+    chatui::ContextMenu *menu = harness.ui->contextMenu();
+    STD_INSIST(menu != nullptr && menu->isOpen());
+
+    cx::View *focused = harness.root.focused();
+    harness.key(cx::Key::Tab);
+    STD_INSIST(menu->isOpen());
+    STD_INSIST(harness.root.focused() == focused);
+  }
+
+  STD_TEST(SelectionSurvivesSettingsRevision) {
+    Harness harness;
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"alpha"));
+    harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"beta"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    list->selectAllText();
+    list->copySelection();
+    const stl::Buffer expected(harness.root.clipboard().text());
+    STD_INSIST(!expected.empty());
+
+    harness.root.clipboard().set(cx::StringView());
+    harness.store.setModel(StringView(u8"other-model"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    STD_INSIST(list->hasSelection());
+    list->copySelection();
+    STD_INSIST(harness.root.clipboard().text() == StringView(expected));
+  }
+
+  STD_TEST(SettingsFieldsReloadWhenTheChatChanges) {
+    Harness harness;
+
+    harness.store.renameChat(0, StringView(u8"Before"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+
+    harness.actions.settingsOpen = true;
+    harness.ui->main()->sync(harness.store, true);
+    harness.arrange(900.0f, 400.0f);
+
+    chatui::SettingsPane *settings = harness.ui->main()->settings();
+    STD_INSIST(StringView(settings->titleField()->Value()) ==
+               StringView(u8"Before"));
+
+    // An external/auto rename while the pane is visible must refresh the field.
+    harness.store.renameChat(0, StringView(u8"Auto title"));
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+    STD_INSIST(StringView(settings->titleField()->Value()) ==
+               StringView(u8"Auto title"));
+
+    // Selecting another chat refreshes the fields too.
+    harness.store.createChat();
+    harness.sync();
+    harness.arrange(900.0f, 400.0f);
+    STD_INSIST(StringView(settings->titleField()->Value()) ==
+               StringView(u8"New chat"));
   }
 
   STD_TEST(ComposerMouseSelectionAndOutsideReleaseWork) {

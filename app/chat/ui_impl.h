@@ -82,21 +82,6 @@ private:
   chat::Conversation *conversation_ = nullptr;
 };
 
-class ModelButton : public cx::Button {
-public:
-  ModelButton(AppActions *app, stl::StringView model);
-
-  void setModel(stl::StringView model);
-  void paint(cx::DrawList &out) const override;
-  cx::Size measureContent(cx::Constraints constraints) const override;
-
-private:
-  void click();
-
-  AppActions *app_ = nullptr;
-  stl::Buffer model_{};
-};
-
 class SettingsButton : public cx::Button {
 public:
   explicit SettingsButton(AppActions *app);
@@ -274,15 +259,10 @@ public:
   // Rebuilds the conversation list from the store.
   void sync() override;
 
-  // Legacy no-op kept for callers from before the composer picker; the
-  // sidebar no longer owns a model list.
-  void setModels(stl::StringView const *models, size_t count);
-
   void setStatus(stl::StringView text) override;
 
   cx::Button *newChatButton() const noexcept;
   ChatRow *chatRow(size_t index) const noexcept;
-  ModelButton *modelButton(size_t index) const noexcept;
   cx::Button *settingsButton() const noexcept;
 
   void paint(cx::DrawList &out) const override;
@@ -300,7 +280,6 @@ private:
   stl::Vector<ChatRow *> rows_{};
   stl::Vector<ChatRow *> spareRows_{};
   CaptionLabel *historyCaption_ = nullptr;
-  stl::Buffer status_{};
   u64 syncedRevision_ = 0;
 };
 
@@ -317,7 +296,7 @@ public:
 
   // Reuses a built bubble for another message instead of allocating a fresh
   // view tree on every structural sync.
-  void bind(cx::ViewRoot &root, chat::Message *message);
+  void bind(cx::ViewRoot &root, chat::Message *message, bool markdown = false);
 
   chat::Message *message() const noexcept;
 
@@ -412,6 +391,10 @@ private:
   CaptionLabel *versionLabel_ = nullptr;
   chat::Message *previousVersion_ = nullptr;
   chat::Message *nextVersion_ = nullptr;
+  chat::Message const *mirroredMessage_ = nullptr;
+  u32 mirroredTextLength_ = 0;
+  u32 mirroredReasoningLength_ = 0;
+  bool mirroredMarkdown_ = false;
   stl::Buffer versionText_{};
   AppActions *app_ = nullptr;
   cx::Scroll *scrollOwner_ = nullptr;
@@ -520,6 +503,7 @@ private:
 
   cx::ViewRoot *root_ = nullptr;
   AppActions *app_ = nullptr;
+  chat::Conversation const *syncedConversation_ = nullptr;
   MessageView *live_ = nullptr;
   stl::Vector<MessageView *> spare_;
   bool streaming_ = false;
@@ -698,6 +682,8 @@ private:
   MessageList *messages_ = nullptr;
   SettingsPane *settings_ = nullptr;
   bool settingsVisible_ = false;
+  chat::Conversation const *settingsConversation_ = nullptr;
+  stl::Buffer settingsTitle_{};
 
   cx::TextArea *input_ = nullptr;
   cx::Button *send_ = nullptr;

@@ -1076,6 +1076,44 @@ STD_TEST_SUITE(LlmHttp) {
         STD_INSIST(StringView(sink.content) == u8"late");
     }
 
+    STD_TEST(CancelledChatClearsPendingAndAllowsNextRequest) {
+        RunningServer hanging(StringView(), 4, true);
+
+        Buffer body;
+        appendText(body, u8"data: {\"choices\":[{\"delta\":{\"content\":\"next\"}}]}\n\n");
+        appendText(body, u8"data: [DONE]\n\n");
+        Buffer response = jsonResponse(u8"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream", StringView(body));
+        RunningServer good(StringView(response), 7);
+
+        Buffer hangUrl = makeUrl(hanging.port());
+        Buffer goodUrl = makeUrl(good.port());
+
+        Runtime rt;
+        ChatClient client(rt.pool.mutPtr(), rt.exec);
+        WireMessage message{StringView(u8"user"), StringView(u8"hi")};
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(hangUrl), u8"m", StringView(), &message, 1, error));
+        STD_INSIST(client.active());
+        STD_INSIST(client.pending());
+
+        client.cancel();
+        STD_INSIST(!client.active());
+        STD_INSIST(!client.pending());
+        STD_INSIST(client.result() == nullptr);
+
+        // The next request must not be blocked by the cancelling request's
+        // pending Future.
+        STD_INSIST(client.start(StringView(goodUrl), u8"m", StringView(), &message, 1, error));
+
+        LiveChatSink sink;
+
+        STD_INSIST(pumpChatUntilDone(client, sink, 5000));
+        STD_INSIST(sink.errorCount == 0);
+        STD_INSIST(sink.finishedCount == 1);
+        STD_INSIST(StringView(sink.content) == u8"next");
+    }
+
     STD_TEST(ModelsCompletesBeforeBindReplaysBody) {
         const StringView body = u8"{\"data\":[{\"id\":\"late-model\"}]}";
         Buffer response = jsonResponse(u8"HTTP/1.1 200 OK", body);

@@ -247,7 +247,9 @@ publishes; they follow the last target built, so a Windows cross build repoints
 them at the `.exe`. Scripts should use `.build/app/chat` / `.build/tst/test`.
 
 The headless gate is also a test: `./.build/app/chat --headless --demo --shot=…` exits 0
-and prints `chat headless ok nodes=… commands=… messages=… model=…`.
+and prints `chat headless ok nodes=… commands=… messages=… model=…`. A headless
+`--send` whose chat request fails, or a run that hits the 120 s request deadline,
+exits 1 (and that failure is printed on stderr).
 
 ## Code map
 

@@ -1,5 +1,6 @@
 #include "llm_http.h"
 
+#include <std/lib/vector.h>
 #include <std/mem/obj_pool.h>
 #include <std/sys/crt.h>
 #include <std/sys/plat.h>
@@ -266,8 +267,10 @@ namespace chat {
         stl::Buffer request;
         stl::Buffer inbox;
         stl::Buffer errorText;
-        sockaddr_storage addr = {};
-        socklen_t addrLen = 0;
+        // getaddrinfo can return both ::1 and 127.0.0.1 for localhost; try
+        // every resolved address instead of committing to the first one.
+        stl::Vector<sockaddr_storage> addrs{};
+        stl::Vector<u32> addrLens{};
         int fd = -1;
 
         BodyFraming framing = BodyFraming::None;
@@ -754,11 +757,52 @@ namespace chat {
             return;
         }
 
-        if (int rc = reactor->connect(fd, (const sockaddr *)&addr, addrLen, stl::monotonicNowUs() + connectTimeoutUs); rc != 0) {
-            if (rc == EAGAIN || rc == ETIMEDOUT) {
+        bool connected = false;
+        int lastRc = 0;
+        bool lastWasSocket = false;
+
+        for (size_t i = 0; i < addrs.length(); ++i) {
+            if (cancelled()) {
+                closeFd();
+
+                return;
+            }
+
+            if (i > 0) {
+                fd = stl::stdSocket(addrs[i].ss_family, SOCK_STREAM, 0);
+
+                if (fd < 0) {
+                    lastRc = errno;
+                    lastWasSocket = true;
+                    continue;
+                }
+
+                stl::stdSetNonBlocking(fd);
+            }
+
+            const int rc =
+                reactor->connect(fd, (const sockaddr *)&addrs[i],
+                                 (socklen_t)addrLens[i],
+                                 stl::monotonicNowUs() + connectTimeoutUs);
+
+            if (rc == 0) {
+                connected = true;
+                break;
+            }
+
+            lastRc = rc;
+            lastWasSocket = false;
+            stl::stdClose(fd);
+            fd = -1;
+        }
+
+        if (!connected) {
+            if (lastWasSocket) {
+                failErrno(u8"cannot create a socket", lastRc);
+            } else if (lastRc == EAGAIN || lastRc == ETIMEDOUT) {
                 fail(u8"connect timed out");
             } else {
-                failErrno(u8"cannot connect to host", rc);
+                failErrno(u8"cannot connect to host", lastRc);
             }
 
             return;
@@ -1015,17 +1059,28 @@ namespace chat {
             return false;
         }
 
-        if (resolved->ai_addrlen > sizeof(impl_->addr)) {
-            ::freeaddrinfo(resolved);
+        impl_->addrs.clear();
+        impl_->addrLens.clear();
+
+        for (addrinfo *item = resolved; item != nullptr; item = item->ai_next) {
+            if (item->ai_addr == nullptr ||
+                item->ai_addrlen > sizeof(sockaddr_storage)) {
+                continue;
+            }
+
+            sockaddr_storage storage = {};
+            ::memcpy(&storage, item->ai_addr, item->ai_addrlen);
+            impl_->addrs.pushBack(storage);
+            impl_->addrLens.pushBack((u32)item->ai_addrlen);
+        }
+
+        ::freeaddrinfo(resolved);
+
+        if (impl_->addrs.empty()) {
             httpAppendBytes(error, u8"URL host is too long");
 
             return false;
         }
-
-        ::memcpy(&impl_->addr, resolved->ai_addr, resolved->ai_addrlen);
-        impl_->addrLen = (socklen_t)resolved->ai_addrlen;
-
-        ::freeaddrinfo(resolved);
 
         httpAppendBytes(impl_->request, method);
         httpAppendByte(impl_->request, ' ');
@@ -1056,7 +1111,7 @@ namespace chat {
         httpAppendBytes(impl_->request, u8"\r\n\r\n");
         httpAppendBytes(impl_->request, body);
 
-        impl_->fd = stl::stdSocket(impl_->addr.ss_family, SOCK_STREAM, 0);
+        impl_->fd = stl::stdSocket(impl_->addrs[0].ss_family, SOCK_STREAM, 0);
 
         if (impl_->fd < 0) {
             httpAppendBytes(error, u8"cannot create a socket");

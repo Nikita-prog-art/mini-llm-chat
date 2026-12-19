@@ -8,6 +8,7 @@
 // depth limit, so hostile input cannot exhaust the C++ stack.
 
 #include <std/lib/buffer.h>
+#include <std/lib/vector.h>
 #include <std/mem/obj_pool.h>
 #include <std/str/view.h>
 #include <std/sys/types.h>
@@ -24,8 +25,28 @@ namespace chat {
 
     class JsonNode;
 
+    // A reset-only bump arena for one parse. JsonDoc keeps it alive across
+    // parse() calls, so repeated SSE events reuse the high-water buffer instead
+    // of allocating and freeing an ObjPool per event.
+    class JsonArena final : public stl::ObjPool {
+    public:
+        JsonArena() noexcept = default;
+        ~JsonArena() noexcept override;
+
+        void reset() noexcept;
+        void* allocate(size_t len) override;
+        void submit(stl::Disposable*) noexcept override {}
+
+    private:
+        // Stable chunks: nodes/strings keep their addresses while a parse grows,
+        // and a later parse reuses the chunks instead of allocating per event.
+        stl::Vector<stl::Buffer*> chunks_{};
+        stl::Vector<size_t> chunkUsed_{};
+        size_t chunkIndex_ = 0;
+    };
+
     class JsonDoc {
-        stl::ObjPool::Ref pool_;
+        JsonArena arena_;
         JsonNode* root_ = nullptr;
         bool ok_ = true;
         u32 errorOffset_ = 0;

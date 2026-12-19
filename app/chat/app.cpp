@@ -165,9 +165,13 @@ stl::StringView ChatApp::statusText() const noexcept {
   return statusText_.view();
 }
 
+bool ChatApp::statusError() const noexcept { return statusError_; }
+
 bool ChatApp::chatRequestActive() const noexcept {
   return chatClient_.active();
 }
+
+bool ChatApp::chatRequestFailed() const noexcept { return chatFailed_; }
 
 bool ChatApp::modelsRequestActive() const noexcept {
   return modelsClient_.active();
@@ -178,10 +182,12 @@ bool ChatApp::busy() const noexcept {
          modelsClient_.active() || modelsClient_.pending();
 }
 
-void ChatApp::pumpResponses() {
+bool ChatApp::pollChatDeltas() {
   chat::ChatDelta delta;
+  bool any = false;
 
   while (chatClient_.poll(delta)) {
+    any = true;
     if (!delta.reasoning.empty()) {
       onChatReasoning(delta.reasoning);
     }
@@ -189,6 +195,12 @@ void ChatApp::pumpResponses() {
       onChatContent(delta.content);
     }
   }
+
+  return any;
+}
+
+void ChatApp::pumpResponses() {
+  (void)pollChatDeltas();
 
   if (chat::ChatResult const *result = chatClient_.result()) {
     if (!result->ok) {
@@ -205,6 +217,11 @@ void ChatApp::pumpResponses() {
       onModelsBody(result->body);
     }
   }
+}
+
+bool ChatApp::canStartReply() const noexcept {
+  return ui_ != nullptr && ui_->main() != nullptr && !streaming_ &&
+         !chatClient_.active() && !chatClient_.pending();
 }
 
 void ChatApp::sync() {
@@ -246,14 +263,18 @@ void ChatApp::parseModels(stl::StringView json) {
   chat::JsonDoc doc(json);
 
   if (!doc.ok()) {
-    setStatus(stl::StringView(u8"Model list: invalid JSON"), true);
+    if (loadNotice_.empty()) {
+      setStatus(stl::StringView(u8"Model list: invalid JSON"), true);
+    }
     return;
   }
 
   chat::JsonNode const *data = doc.get(stl::StringView(u8"data"));
 
   if (data == nullptr || data->type() != chat::JsonType::Array) {
-    setStatus(stl::StringView(u8"Model list: no data array"), true);
+    if (loadNotice_.empty()) {
+      setStatus(stl::StringView(u8"Model list: no data array"), true);
+    }
     return;
   }
 
@@ -339,9 +360,11 @@ void ChatApp::parseModels(stl::StringView json) {
   const int length =
       snprintf(summary, sizeof(summary), "%zu models", models_.length());
 
-  setStatus(stl::StringView(reinterpret_cast<const u8 *>(summary),
-                            static_cast<size_t>(length > 0 ? length : 0)),
-            false);
+  if (loadNotice_.empty()) {
+    setStatus(stl::StringView(reinterpret_cast<const u8 *>(summary),
+                              static_cast<size_t>(length > 0 ? length : 0)),
+              false);
+  }
 }
 
 void ChatApp::onModelsBody(stl::StringView json) { parseModels(json); }
@@ -351,7 +374,9 @@ void ChatApp::onModelsError(stl::StringView message) {
 
   text.append(u8"Model list: ", 12);
   text.append(message.data(), message.length());
-  setStatus(stl::StringView(text), true);
+  if (loadNotice_.empty()) {
+    setStatus(stl::StringView(text), true);
+  }
   ui_->sidebar()->setStatus(stl::StringView(text));
 }
 
@@ -377,6 +402,7 @@ void ChatApp::onChatFinished(stl::StringView finishReason) {
 }
 
 void ChatApp::onChatError(stl::StringView message) {
+  chatFailed_ = true;
   if (streamingMessage_ != nullptr && streamingMessage_->text.empty()) {
     stl::Buffer text;
 
@@ -435,7 +461,22 @@ void ChatApp::save() {
   }
 
   if (!store_.save(statePath_.view())) {
+    saveFailed_ = true;
     setStatus(stl::StringView(u8"Could not save chat state"), true);
+    return;
+  }
+
+  if (saveFailed_) {
+    saveFailed_ = false;
+    if (statusError_ &&
+        statusText_.view() ==
+            stl::StringView(u8"Could not save chat state")) {
+      if (!loadNotice_.empty()) {
+        setStatus(loadNotice_.view(), true);
+      } else {
+        setStatus(stl::StringView(u8"Ready"), false);
+      }
+    }
   }
 }
 
@@ -623,7 +664,7 @@ void ChatApp::clearChat() {
 }
 
 void ChatApp::submit() {
-  if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+  if (!canStartReply()) {
     return;
   }
 
@@ -646,7 +687,7 @@ void ChatApp::submit() {
 }
 
 bool ChatApp::editMessage(chat::Message *message, stl::StringView text) {
-  if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+  if (!canStartReply()) {
     return false;
   }
 
@@ -659,7 +700,7 @@ bool ChatApp::editMessage(chat::Message *message, stl::StringView text) {
 }
 
 bool ChatApp::regenerateMessage(chat::Message *message) {
-  if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+  if (!canStartReply()) {
     return false;
   }
 
@@ -669,12 +710,16 @@ bool ChatApp::regenerateMessage(chat::Message *message) {
     return false;
   }
 
-  startReplyFor(placeholder);
+  if (!startReplyFor(placeholder)) {
+    store_.removeLastMessage(store_.active());
+    return false;
+  }
   return true;
 }
 
 bool ChatApp::selectMessageVersion(chat::Message *message) {
-  if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+  if (ui_ == nullptr || streaming_ || chatClient_.active() ||
+      chatClient_.pending()) {
     return false;
   }
 
@@ -688,29 +733,37 @@ bool ChatApp::selectMessageVersion(chat::Message *message) {
 }
 
 void ChatApp::startReply() {
-  if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+  if (!canStartReply()) {
     return;
   }
 
+  chat::Message *before = store_.activeConversation() != nullptr &&
+                                  !store_.activeConversation()->messages.empty()
+                              ? store_.activeConversation()->messages.back()
+                              : nullptr;
   chat::Message *placeholder = store_.addMessage(
       store_.active(), chat::Role::Assistant, stl::StringView(u8""));
 
-  startReplyFor(placeholder);
+  if (!startReplyFor(placeholder) && placeholder != nullptr &&
+      placeholder != before) {
+    // Defensive rollback: startReplyFor has no side effects on refusal, but a
+    // placeholder must not survive without a request driving it.
+    if (store_.activeConversation() != nullptr &&
+        !store_.activeConversation()->messages.empty() &&
+        store_.activeConversation()->messages.back() == placeholder) {
+      store_.removeLastMessage(store_.active());
+    }
+  }
 }
 
-void ChatApp::startReplyFor(chat::Message *placeholder) {
-  if (ui_ == nullptr || streaming_ || chatClient_.active() ||
-      chatClient_.pending() || placeholder == nullptr) {
-    return;
+bool ChatApp::startReplyFor(chat::Message *placeholder) {
+  if (!canStartReply() || placeholder == nullptr) {
+    return false;
   }
 
   chatui::ChatMain *main = ui_->main();
-
-  if (main == nullptr) {
-    return;
-  }
-
   streamingMessage_ = placeholder;
+  chatFailed_ = false;
 
   // Everything the conversation holds before the placeholder, with system
   // turns included in order; the system prompt is a separate request field.
@@ -740,9 +793,10 @@ void ChatApp::startReplyFor(chat::Message *placeholder) {
     failure.append(u8"[request failed] ", 17);
     failure.append(error.data(), error.length());
     store_.appendContent(streamingMessage_, stl::StringView(failure));
+    chatFailed_ = true;
     finishStreaming(stl::StringView(u8"Request failed"), true);
     forceSync();
-    return;
+    return true;
   }
 
   streaming_ = true;
@@ -750,6 +804,7 @@ void ChatApp::startReplyFor(chat::Message *placeholder) {
   setStatus(stl::StringView(u8"Waiting for the first token..."), false);
   save();
   forceSync();
+  return true;
 }
 
 void ChatApp::stop() {
@@ -757,8 +812,26 @@ void ChatApp::stop() {
     return;
   }
 
-  if (chatClient_.active()) {
+  // Drain what actually arrived before deciding what Stop means. A response
+  // that already completed in the background is not cancelled: its tail and
+  // final outcome belong to the user even if this frame had not pumped them.
+  (void)pollChatDeltas();
+
+  if (chat::ChatResult const *result = chatClient_.result()) {
+    if (result->ok) {
+      onChatFinished(result->finishReason);
+    } else {
+      onChatError(result->error);
+    }
+    return;
+  }
+
+  if (chatClient_.active() || chatClient_.pending()) {
     chatClient_.cancel();
+    // cancel() commits the cancellation in the client and drops any pending
+    // Future. Drain once more in case bytes reached the sink before the socket
+    // was shut down.
+    (void)pollChatDeltas();
   }
 
   bool removedPlaceholder = false;

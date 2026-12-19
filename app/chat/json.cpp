@@ -783,17 +783,53 @@ namespace chat {
         return entries_[index].value;
     }
 
-    JsonDoc::JsonDoc()
-        : pool_(stl::ObjPool::fromMemory()) {
+    JsonArena::~JsonArena() noexcept {
+        for (size_t i = 0; i < chunks_.length(); ++i) {
+            delete chunks_[i];
+        }
     }
 
-    JsonDoc::JsonDoc(stl::StringView text)
-        : pool_(stl::ObjPool::fromMemory()) {
+    void JsonArena::reset() noexcept {
+        for (size_t i = 0; i < chunks_.length(); ++i) {
+            chunks_[i]->reset();
+            chunkUsed_.mut(i) = 0;
+        }
+        chunkIndex_ = 0;
+    }
+
+    void* JsonArena::allocate(size_t len) {
+        const size_t align = alignof(max_align_t);
+        const size_t count = len == 0 ? 1 : len;
+
+        for (;;) {
+            if (chunkIndex_ >= chunks_.length()) {
+                const size_t size = count + align < 4096 ? 4096 : count + align;
+                chunks_.pushBack(new stl::Buffer(size));
+                chunkUsed_.pushBack(0);
+            }
+
+            stl::Buffer* chunk = chunks_[chunkIndex_];
+            const size_t used = chunkUsed_[chunkIndex_];
+            const size_t start = (used + align - 1) & ~(align - 1);
+            const size_t end = start + count;
+
+            if (end <= chunk->capacity()) {
+                chunkUsed_.mut(chunkIndex_) = end;
+                return static_cast<u8*>(chunk->mutData()) + start;
+            }
+
+            ++chunkIndex_;
+        }
+    }
+
+    JsonDoc::JsonDoc() = default;
+
+    JsonDoc::JsonDoc(stl::StringView text) {
         parse(text);
     }
 
     void JsonDoc::parse(stl::StringView text) {
-        pool_ = stl::ObjPool::fromMemory();
+        arena_.reset();
         root_ = nullptr;
         ok_ = true;
         errorOffset_ = 0;
@@ -805,7 +841,7 @@ namespace chat {
         }
 
         JsonParser parser;
-        parser.pool = pool_.mutPtr();
+        parser.pool = &arena_;
         parser.begin = text.data();
         parser.p = text.data();
         parser.end = text.data() + text.length();

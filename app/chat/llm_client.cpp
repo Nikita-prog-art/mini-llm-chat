@@ -108,6 +108,9 @@ namespace chat {
         : http_(HttpRequest::create(pool, exec))
         , pool_(pool)
         , exec_(exec) {
+        if (pool != nullptr) {
+            json_ = pool->make<JsonDoc>();
+        }
     }
 
     ChatClient::~ChatClient() {
@@ -242,6 +245,13 @@ namespace chat {
             errored_ = true;
             completeOutcome(false, stl::StringView(u8"cancelled"), stl::StringView());
         }
+
+        // Drop the pending Future right away. Its producer still owns the
+        // outcome/semaphore captured from the arena and will finish on the
+        // executor, but cancellation must not leave a result that blocks the
+        // next request or keeps the app busy for a frame.
+        future_ = {};
+        hasFuture_ = false;
     }
 
     u32 ChatClient::status() const noexcept {
@@ -382,7 +392,14 @@ namespace chat {
             return;
         }
 
-        JsonDoc doc(data);
+        if (json_ == nullptr) {
+            parseFailed_ = true;
+
+            return;
+        }
+
+        json_->parse(data);
+        JsonDoc& doc = *json_;
 
         if (!doc.ok()) {
             parseFailed_ = true;

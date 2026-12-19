@@ -36,6 +36,10 @@ Role roleFromName(stl::StringView name) noexcept;
 // allocates O(log n) times and wastes at most one block's worth.
 class ArenaText {
 public:
+  ArenaText() noexcept = default;
+  ArenaText(ArenaText const &) = delete;
+  ArenaText &operator=(ArenaText const &) = delete;
+
   void bindPool(stl::ObjPool *pool) noexcept { pool_ = pool; }
 
   void assign(stl::StringView text);
@@ -71,6 +75,8 @@ private:
   u32 capacity_ = 0;
 };
 
+struct Conversation;
+
 struct Message {
   Role role = Role::User;
   // The answer/input. A streaming assistant message grows it delta by delta
@@ -86,6 +92,14 @@ struct Message {
   u64 id = 0;
   Message *parent = nullptr;
   Message *selectedChild = nullptr;
+
+  // Cached sibling-version metadata, maintained when allMessages changes so
+  // versionsOf() is O(1) instead of rescanning every message in the chat.
+  Conversation const *versionOwner = nullptr;
+  u32 versionIndex = 0;
+  u32 versionCount = 1;
+  Message *versionPrevious = nullptr;
+  Message *versionNext = nullptr;
 };
 
 struct Conversation {
@@ -187,11 +201,6 @@ public:
   // and selects it, preserving the old answer and its later turns. The caller
   // streams into the returned placeholder.
   Message *regenerateReply(Message *assistant);
-
-  // Compatibility helper: detaches the visible suffix starting at an assistant
-  // answer without deleting the archived branch. Kept for callers that remove a
-  // reply rather than regenerate it.
-  bool removeAssistantReply(Message *message);
 
   // Sibling version info for the switcher under a message.
   MessageVersions versionsOf(Message const *message) const noexcept;

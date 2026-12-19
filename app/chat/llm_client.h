@@ -20,6 +20,8 @@ namespace stl {
 }
 
 namespace chat {
+    class JsonDoc;
+
     struct WireMessage {
         stl::StringView role;
         stl::StringView content;
@@ -77,6 +79,7 @@ namespace chat {
         HttpRequest* http_;
         SseDecoder sse_;
         stl::ObjPool* pool_;
+        JsonDoc* json_ = nullptr;
         stl::CoroExecutor* exec_;
         stl::Semaphore* done_ = nullptr;
         Outcome* outcome_ = nullptr;

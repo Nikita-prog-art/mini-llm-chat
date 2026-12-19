@@ -55,7 +55,9 @@ public:
   stl::StringView statePath() const noexcept;
   stl::StringView baseUrl() const noexcept;
   stl::StringView statusText() const noexcept;
+  bool statusError() const noexcept;
   bool chatRequestActive() const noexcept;
+  bool chatRequestFailed() const noexcept;
   bool modelsRequestActive() const noexcept;
 
   // AppActions.
@@ -95,6 +97,8 @@ public:
                      stl::StringView systemPrompt) override;
 
 private:
+  bool canStartReply() const noexcept;
+  bool pollChatDeltas();
   void pumpResponses();
   void onChatReasoning(stl::StringView text);
   void onChatContent(stl::StringView text);
@@ -106,7 +110,7 @@ private:
   void startModels();
   void parseModels(stl::StringView json);
   void startReply();
-  void startReplyFor(chat::Message *placeholder);
+  bool startReplyFor(chat::Message *placeholder);
   u32 effortsForModel(stl::StringView model, u32 &first) const noexcept;
   void finishStreaming(stl::StringView status, bool error);
   void setStatus(stl::StringView text, bool error);
@@ -141,6 +145,8 @@ private:
 
   chat::Message *streamingMessage_ = nullptr;
   bool statusError_ = false;
+  bool chatFailed_ = false;
+  bool saveFailed_ = false;
   bool streaming_ = false;
   bool settingsVisible_ = false;
   u64 uiRevision_ = 0;

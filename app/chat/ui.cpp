@@ -1,8 +1,6 @@
 #include <app/chat/ui_impl.h>
 
 #include <mol/bricks/theme.h>
-
-#include <mol/bricks/theme.h>
 #include <mol/host/clipboard.h>
 #include <mol/text/text.h>
 #include <mol/time/clock.h>
@@ -392,53 +390,6 @@ void DeleteChatButton::click() {
   app_->openChatMenu(
       conversation_,
       cx::Point{box.x + box.w - contextMenuWidth, box.y + box.h + 4.0f});
-}
-
-ModelButton::ModelButton(AppActions *app, stl::StringView model)
-    : app_(app), model_(model) {
-  setLabel(stl::StringView(model_));
-  setAlign(cx::TextAlign::Start);
-  setClick(cx::actionOf(this, &ModelButton::click));
-}
-
-void ModelButton::setModel(stl::StringView model) {
-  // Same lifetime rule as ChatButton: clear the view before replacing model_.
-  setLabel(stl::StringView());
-  model_ = stl::Buffer(model);
-  setLabel(stl::StringView(model_));
-  invalidate();
-}
-
-void ModelButton::click() {
-  if (app_ != nullptr) {
-    app_->selectModel(stl::StringView(model_));
-  }
-}
-
-cx::Size ModelButton::measureContent(cx::Constraints constraints) const {
-  const f32 width =
-      constraints.unboundedWidth() ? 200.0f : constraints.maxWidth;
-
-  return cx::clampSize(cx::Size{width, 32.0f}, constraints);
-}
-
-void ModelButton::paint(cx::DrawList &out) const {
-  const cx::Theme &theme = this->theme();
-  const cx::Rect box = bounds();
-  const bool active =
-      app_ != nullptr && app_->isActiveModel(stl::StringView(model_));
-
-  if (active) {
-    out.round(box, 10.0f, palette::pillFill);
-  }
-
-  if (focused() && !Disabled()) {
-    out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f, box.h + 4.0f},
-              12.0f, theme.focusRing);
-  }
-
-  paintLine(*this, out, box, Label(), 14.0f,
-            active ? palette::brandText : palette::secondary, 10.0f);
 }
 
 SettingsButton::SettingsButton(AppActions *app) : app_(app) {
@@ -935,26 +886,15 @@ void Sidebar::build(cx::ViewRoot &root, AppActions *app) {
   addChild(settings_);
 }
 
-void Sidebar::setModels(stl::StringView const *models, size_t count) {
-  (void)models;
-  (void)count;
-}
-
 void Sidebar::setStatus(stl::StringView text) {
-  // The status line lives under the composer; the sidebar keeps the text only
-  // so a caller that still hands it here does not have to branch.
-  status_ = stl::Buffer(text);
+  // The status line lives under the composer; the sidebar has no status UI.
+  (void)text;
 }
 
 cx::Button *Sidebar::newChatButton() const noexcept { return newChat_; }
 
 ChatRow *Sidebar::chatRow(size_t index) const noexcept {
   return index < rows_.length() ? rows_[index] : nullptr;
-}
-
-ModelButton *Sidebar::modelButton(size_t index) const noexcept {
-  (void)index;
-  return nullptr;
 }
 
 cx::Button *Sidebar::settingsButton() const noexcept { return settings_; }
@@ -1167,16 +1107,25 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   refresh();
 }
 
-void MessageView::bind(cx::ViewRoot &root, chat::Message *message) {
+void MessageView::bind(cx::ViewRoot &root, chat::Message *message,
+                       bool markdown) {
+  const bool newMessage = message_ != message;
+  if (newMessage) {
+    reasoningCollapsed_ = false;
+    if (thought_ != nullptr) {
+      thought_->setCollapsed(false);
+    }
+  }
+  if (newMessage || message == nullptr ||
+      message->role != chat::Role::User) {
+    editing_ = false;
+  }
+  markdown_ = markdown;
   if (text_ == nullptr) {
     build(root, message);
     return;
   }
 
-  if (message_ != message || message == nullptr ||
-      message->role != chat::Role::User) {
-    editing_ = false;
-  }
   message_ = message;
   user_ = message != nullptr && message->role == chat::Role::User;
   system_ = message != nullptr && message->role == chat::Role::System;
@@ -1186,6 +1135,7 @@ void MessageView::bind(cx::ViewRoot &root, chat::Message *message) {
   }
 
   setBusy(busy_);
+  mirroredMessage_ = nullptr;
   refresh();
 }
 
@@ -1215,13 +1165,16 @@ void MessageView::refresh() {
   const bool wantRegenerate = !user_ && !system_ && markdown_;
   const bool wantVersions =
       versionTotal_ > 1 && (user_ || markdown_) && !editing_;
+  const bool mirroredSame =
+      mirroredMessage_ == message_ &&
+      mirroredTextLength_ == message_->text.size() &&
+      mirroredReasoningLength_ == message_->reasoning.size() &&
+      mirroredMarkdown_ == useRich;
   const bool changed =
       rich_ != useRich || hasReasoning_ != reasoningPresent ||
       showCopy_ != wantCopy || showEdit_ != wantEdit ||
       showRegenerate_ != wantRegenerate || showVersions_ != wantVersions ||
-      text_->Text() != wantedText ||
-      markdownView_->Text() != wantedMarkdown ||
-      reasoning_->Text() != wantedReasoning;
+      !mirroredSame;
 
   if (!changed) {
     // The frame loop syncs the live message every pass; an unchanged snapshot
@@ -1233,14 +1186,27 @@ void MessageView::refresh() {
   rich_ = useRich;
 
   if (useRich) {
-    text_->setText(stl::StringView{});
-    markdownView_->setText(wantedMarkdown);
+    if (markdownView_->Text().data() != wantedMarkdown.data() ||
+        markdownView_->Text().length() != wantedMarkdown.length()) {
+      text_->setText(stl::StringView{});
+      markdownView_->setText(wantedMarkdown);
+    }
   } else {
-    markdownView_->setText(stl::StringView{});
-    text_->setText(wantedText);
+    if (text_->Text().data() != wantedText.data() ||
+        text_->Text().length() != wantedText.length()) {
+      markdownView_->setText(stl::StringView{});
+      text_->setText(wantedText);
+    }
   }
 
-  reasoning_->setText(wantedReasoning);
+  if (reasoning_->Text().data() != wantedReasoning.data() ||
+      reasoning_->Text().length() != wantedReasoning.length()) {
+    reasoning_->setText(wantedReasoning);
+  }
+  mirroredMessage_ = message_;
+  mirroredTextLength_ = message_->text.size();
+  mirroredReasoningLength_ = message_->reasoning.size();
+  mirroredMarkdown_ = useRich;
   hasReasoning_ = reasoningPresent;
   showCopy_ = wantCopy;
   showEdit_ = wantEdit;
@@ -1881,6 +1847,32 @@ void MessageList::sync(chat::ChatStore &store) {
     return;
   }
 
+  chat::Conversation const *conversation = store.activeConversation();
+  const size_t count =
+      conversation != nullptr ? conversation->messages.length() : 0;
+
+  bool sameStructure =
+      conversation == syncedConversation_ && count == childCount();
+
+  if (sameStructure) {
+    for (size_t i = 0; i < count; ++i) {
+      auto *bubble = static_cast<MessageView *>(child(i));
+      if (conversation->messages[i] == nullptr ||
+          bubble->message() != conversation->messages[i]) {
+        sameStructure = false;
+        break;
+      }
+    }
+  }
+
+  // Settings/title/model revisions leave the transcript nodes untouched.
+  // Keep the reader's selection and scroll offset instead of treating every
+  // revision as a new transcript.
+  if (sameStructure) {
+    return;
+  }
+
+  syncedConversation_ = conversation;
   (void)clearSelection();
   live_ = nullptr;
   lastClickValid_ = false;
@@ -1888,10 +1880,6 @@ void MessageList::sync(chat::ChatStore &store) {
   clickCount_ = 1;
   baseAnchorView_ = nullptr;
   baseFocusView_ = nullptr;
-
-  chat::Conversation const *conversation = store.activeConversation();
-  const size_t count =
-      conversation != nullptr ? conversation->messages.length() : 0;
 
   // Keep the message views that are already attached and reuse detached ones
   // from the spare list; a structural sync must not grow the root pool by a
@@ -1922,16 +1910,13 @@ void MessageList::sync(chat::ChatStore &store) {
 
     bubble->setScrollOwner(this);
     bubble->setApp(app_);
-    bubble->bind(*root_, message);
-    bubble->setBusy(streaming_);
-
     const bool isLive =
         message->role == chat::Role::Assistant &&
         i + 1 == conversation->messages.length();
-
-    bubble->setMarkdown(
-        message->role == chat::Role::Assistant &&
-        !(streaming_ && isLive));
+    bubble->bind(*root_, message,
+                 message->role == chat::Role::Assistant &&
+                     !(streaming_ && isLive));
+    bubble->setBusy(streaming_);
 
     const chat::MessageVersions versions = store.versionsOf(message);
 
@@ -2001,8 +1986,8 @@ void MessageList::setStreaming(bool streaming) {
     }
   }
 
-  if (!streaming_ && live_ != nullptr) {
-    live_->setMarkdown(true);
+  if (live_ != nullptr) {
+    live_->setMarkdown(!streaming_);
   }
 }
 
@@ -3171,11 +3156,18 @@ bool ContextMenu::onKeyDown(cx::Event const &event) {
     close();
     return true;
   }
+  if (event.key == cx::Key::Tab) {
+    // The menu is a modal overlay: Tab/Shift+Tab must not move focus to a
+    // widget underneath it. Swallow the key and keep focus where it is.
+    return true;
+  }
   const bool textMenu =
       target_ == Target::Transcript || target_ == Target::Input;
 
   if (textMenu && ctrl && event.key == cx::Key::C) {
-    activate(1);
+    // Input menu order is Cut, Copy, Paste, Select all; transcript is Copy,
+    // Select all, Clear selection.
+    activate(target_ == Target::Input ? 1u : 0u);
     return true;
   }
   if (textMenu && ctrl && event.key == cx::Key::A) {
@@ -3649,12 +3641,29 @@ void MainPane::sync(chat::ChatStore &store, bool settingsVisible) {
       removeChild(messages_);
       addChild(settings_);
       settings_->reload(store);
+      settingsConversation_ = conversation;
+      settingsTitle_ = stl::Buffer(
+          conversation != nullptr ? stl::StringView(conversation->title)
+                                  : stl::StringView(u8""));
     } else {
       removeChild(settings_);
       addChild(messages_);
+      settingsConversation_ = nullptr;
+      settingsTitle_.reset();
     }
 
     invalidate();
+  } else if (settingsVisible_ && settings_ != nullptr) {
+    const stl::StringView title =
+        conversation != nullptr ? stl::StringView(conversation->title)
+                                : stl::StringView(u8"");
+    if (conversation != settingsConversation_ ||
+        title != stl::StringView(settingsTitle_)) {
+      settings_->reload(store);
+      settingsConversation_ = conversation;
+      settingsTitle_ = stl::Buffer(title);
+      invalidate();
+    }
   }
 
   if (messages_ != nullptr) {
