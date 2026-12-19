@@ -266,6 +266,79 @@ STD_TEST_SUITE(ChatStore) {
     STD_INSIST(store.activeConversation()->messages.length() == 1);
   }
 
+  STD_TEST(BranchVersionsSurviveSaveAndLoad) {
+    const stl::StringView path(u8".tmp/store_ut_branches.json");
+    chat::ChatStore store;
+    chat::Message *first =
+        store.addMessage(0, chat::Role::User, StringView(u8"old prompt"));
+    store.addMessage(0, chat::Role::Assistant, StringView(u8"old answer"));
+    store.addMessage(0, chat::Role::User, StringView(u8"follow up"));
+    store.addMessage(0, chat::Role::Assistant, StringView(u8"later"));
+
+    STD_INSIST(store.editMessage(first, StringView(u8"edited prompt")));
+
+    chat::Message *edited = store.activeConversation()->messages[0];
+    chat::Message *answer =
+        store.addMessage(0, chat::Role::Assistant, StringView(u8"new answer"));
+    chat::Message *regenerated = store.regenerateReply(answer);
+
+    STD_INSIST(regenerated != nullptr);
+    store.appendContent(regenerated, StringView(u8"regenerated answer"));
+    STD_INSIST(store.save(path));
+
+    chat::ChatStore loaded;
+
+    STD_INSIST(loaded.load(path));
+
+    chat::Conversation *conversation = loaded.activeConversation();
+
+    STD_INSIST(conversation != nullptr);
+    STD_INSIST(conversation->allMessages.length() == 7);
+    STD_INSIST(conversation->messages.length() == 2);
+    STD_INSIST(StringView(conversation->messages[0]->text) ==
+               StringView(u8"edited prompt"));
+    STD_INSIST(StringView(conversation->messages[1]->text) ==
+               StringView(u8"regenerated answer"));
+
+    chat::MessageVersions answerVersions =
+        loaded.versionsOf(conversation->messages[1]);
+
+    STD_INSIST(answerVersions.count == 2);
+    STD_INSIST(answerVersions.index == 1);
+    STD_INSIST(StringView(answerVersions.previous->text) ==
+               StringView(u8"new answer"));
+
+    STD_INSIST(loaded.selectMessageVersion(answerVersions.previous));
+
+    conversation = loaded.activeConversation();
+    STD_INSIST(conversation->messages.length() == 2);
+    STD_INSIST(StringView(conversation->messages[1]->text) ==
+               StringView(u8"new answer"));
+
+    chat::MessageVersions promptVersions =
+        loaded.versionsOf(conversation->messages[0]);
+
+    STD_INSIST(promptVersions.count == 2);
+    STD_INSIST(promptVersions.index == 1);
+    STD_INSIST(StringView(promptVersions.previous->text) ==
+               StringView(u8"old prompt"));
+
+    STD_INSIST(loaded.selectMessageVersion(promptVersions.previous));
+
+    conversation = loaded.activeConversation();
+    STD_INSIST(conversation->messages.length() == 4);
+    STD_INSIST(StringView(conversation->messages[0]->text) ==
+               StringView(u8"old prompt"));
+    STD_INSIST(StringView(conversation->messages[1]->text) ==
+               StringView(u8"old answer"));
+    STD_INSIST(StringView(conversation->messages[2]->text) ==
+               StringView(u8"follow up"));
+    STD_INSIST(StringView(conversation->messages[3]->text) ==
+               StringView(u8"later"));
+
+    remove(".tmp/store_ut_branches.json");
+  }
+
   STD_TEST(LoadRejectsOutOfRangeNumbers) {
     const stl::StringView path(u8".tmp/store_ut_out_of_range.json");
     FILE *file = fopen(".tmp/store_ut_out_of_range.json", "wb");

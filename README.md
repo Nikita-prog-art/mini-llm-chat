@@ -37,10 +37,12 @@ and a round send button.
   selection; right-clicking the composer opens Cut, Copy, Paste and Select all.
   Copy takes the visible text; a selected TeX formula copies its raw `$...$` /
   `$$...$$` source.
-* **Message actions** under each bubble: copy any prompt or answer, edit an old
-  prompt inline (Enter/Cancel to apply or discard, Shift+Enter for a newline),
-  and regenerate an assistant answer from its question. Editing or regenerating
-  starts a fresh request and drops the later turns in the current chat.
+* **Message actions and versions** under each bubble: copy any prompt or answer,
+  edit an old prompt inline (Enter/Cancel to apply or discard, Shift+Enter for a
+  newline), and regenerate an assistant answer from its question. Editing or
+  regenerating archives the old branch and starts a new sibling version; a
+  `1 / 2` switcher under messages with siblings flips between versions and
+  restores each branch's later turns.
 * **Several conversations** in the sidebar, sorted newest-first by the last
   message activity (a new message or a freshly created chat moves to the top):
   new, select, delete (the row's `...` button opens a menu with Delete chat),
@@ -339,8 +341,8 @@ They live in cxmol master and are built by this project from the submodule;
   clicking one does not open a browser. Text selection copies visible text; TeX
   formulas are atomic and copy their raw source. While a response streams, its
   text (and the thought block) stays raw; Markdown+TeX is rendered once
-  generation finishes. Editing or regenerating replaces the later turns of the
-  current chat; the chat demo's alternative-version switcher is not implemented.
+  generation finishes. Editing or regenerating adds a sibling version and
+  preserves the old branch; the switcher under the message selects a version.
 * Switching chats or clearing while a response streams stops that response.
 
 ## Acknowledgements

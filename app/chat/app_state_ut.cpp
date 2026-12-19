@@ -121,6 +121,24 @@ STD_TEST_SUITE(ChatAppState) {
     STD_INSIST(afterRegenerate->messages[1]->role == chat::Role::Assistant);
     STD_INSIST(StringView(afterRegenerate->messages[1]->text).startsWith(
         StringView(u8"[request failed]")));
+
+    // The previous answer branch and the original prompt branch are preserved.
+    chat::MessageVersions replies =
+        app.store().versionsOf(afterRegenerate->messages[1]);
+
+    STD_INSIST(replies.count == 2);
+    STD_INSIST(replies.index == 1);
+    STD_INSIST(app.selectMessageVersion(replies.previous));
+
+    chat::Conversation *restored = app.store().activeConversation();
+
+    STD_INSIST(restored->messages.length() == 2);
+    STD_INSIST(StringView(restored->messages[1]->text).startsWith(
+        StringView(u8"[request failed]")));
+    STD_INSIST(app.selectMessageVersion(first));
+    STD_INSIST(app.store().activeConversation()->messages.length() == 4);
+    STD_INSIST(StringView(app.store().activeConversation()->messages[0]->text) ==
+               StringView(u8"old prompt"));
   }
 
   STD_TEST(SaveFailureIsShownInTheStatusLine) {

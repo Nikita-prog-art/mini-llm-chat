@@ -26,6 +26,7 @@ struct FakeActions : chatui::AppActions {
   u64 effortPicks = 0;
   u64 edits = 0;
   u64 regenerates = 0;
+  u64 versionPicks = 0;
   chatui::ChatRoot *ui = nullptr;
   stl::Buffer lastModel{};
   stl::Buffer lastEffort{};
@@ -125,10 +126,17 @@ struct FakeActions : chatui::AppActions {
     return true;
   }
   bool regenerateMessage(chat::Message *message) override {
-    if (!doc.removeAssistantReply(message)) {
+    if (doc.regenerateReply(message) == nullptr) {
       return false;
     }
     ++regenerates;
+    return true;
+  }
+  bool selectMessageVersion(chat::Message *message) override {
+    if (!doc.selectMessageVersion(message)) {
+      return false;
+    }
+    ++versionPicks;
     return true;
   }
 
@@ -1883,9 +1891,21 @@ STD_TEST_SUITE(ChatUi) {
     harness.click(answer->regenerateButton());
 
     STD_INSIST(harness.actions.regenerates == 1);
-    STD_INSIST(harness.store.activeConversation()->messages.length() == 1);
-    STD_INSIST(harness.store.activeConversation()->messages[0]->role ==
-               chat::Role::User);
+    // The old answer stays archived; the new empty answer is a sibling under
+    // the same question and is the active path.
+    chat::Conversation *conversation = harness.store.activeConversation();
+
+    STD_INSIST(conversation->allMessages.length() == 5);
+    STD_INSIST(conversation->messages.length() == 2);
+    STD_INSIST(conversation->messages[0]->role == chat::Role::User);
+    STD_INSIST(conversation->messages[1]->role == chat::Role::Assistant);
+    STD_INSIST(conversation->messages[1] != answer->message());
+
+    const chat::MessageVersions oldVersions =
+        harness.store.versionsOf(answer->message());
+
+    STD_INSIST(oldVersions.count == 2);
+    STD_INSIST(oldVersions.index == 0);
   }
 
   STD_TEST(EscapeCancelsInlinePromptEditing) {
@@ -1905,6 +1925,128 @@ STD_TEST_SUITE(ChatUi) {
     harness.key(cx::Key::Escape);
     STD_INSIST(!view->isEditing());
     STD_INSIST(harness.actions.edits == 0);
+  }
+
+  STD_TEST(VersionSwitcherFlipsEditedPromptsAndRestoresTheirBranches) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"first prompt"));
+    harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"first answer"));
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"second prompt"));
+    harness.store.addMessage(0, chat::Role::Assistant,
+                             StringView(u8"second answer"));
+    harness.sync();
+    harness.arrange(900.0f, 600.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *first = static_cast<chatui::MessageView *>(list->child(0));
+
+    harness.click(first->editButton());
+    harness.arrange(900.0f, 600.0f);
+    first->editor()->setValue(StringView(u8"edited prompt"));
+    harness.click(first->saveEditButton());
+
+    STD_INSIST(harness.actions.edits == 1);
+    STD_INSIST(harness.store.activeConversation()->messages.length() == 1);
+
+    // The fresh user message has the old prompt as its previous version.
+    harness.sync();
+    harness.arrange(900.0f, 600.0f);
+
+    chat::Conversation *conversation = harness.store.activeConversation();
+    chat::Message *edited = conversation->messages[0];
+
+    STD_INSIST(StringView(edited->text) == StringView(u8"edited prompt"));
+
+    auto *editedView = static_cast<chatui::MessageView *>(list->child(0));
+
+    STD_INSIST(editedView->versionSwitcherVisible());
+    STD_INSIST(editedView->versionCountText() == StringView(u8"2 / 2"));
+    STD_INSIST(editedView->previousVersionButton() != nullptr);
+    STD_INSIST(editedView->previousVersionButton()->windowBounds().w > 0.0f);
+    STD_INSIST(!editedView->previousVersionButton()->Disabled());
+    STD_INSIST(editedView->nextVersionButton()->Disabled());
+    STD_INSIST(editedView->versionLabel() != nullptr);
+    STD_INSIST(editedView->versionLabel()->windowBounds().w > 0.0f);
+
+    harness.click(editedView->previousVersionButton());
+
+    STD_INSIST(harness.actions.versionPicks == 1);
+    harness.sync();
+    harness.arrange(900.0f, 600.0f);
+
+    // The old branch comes back with its old prompt, answer and later turns.
+    conversation = harness.store.activeConversation();
+    STD_INSIST(conversation->messages.length() == 4);
+    STD_INSIST(StringView(conversation->messages[0]->text) ==
+               StringView(u8"first prompt"));
+    STD_INSIST(StringView(conversation->messages[2]->text) ==
+               StringView(u8"second prompt"));
+
+    auto *oldView = static_cast<chatui::MessageView *>(list->child(0));
+
+    STD_INSIST(oldView->versionSwitcherVisible());
+    STD_INSIST(oldView->versionCountText() == StringView(u8"1 / 2"));
+    STD_INSIST(oldView->previousVersionButton()->Disabled());
+    STD_INSIST(!oldView->nextVersionButton()->Disabled());
+
+    harness.click(oldView->nextVersionButton());
+
+    STD_INSIST(harness.actions.versionPicks == 2);
+    harness.sync();
+    harness.arrange(900.0f, 600.0f);
+    conversation = harness.store.activeConversation();
+    STD_INSIST(conversation->messages.length() == 1);
+    STD_INSIST(StringView(conversation->messages[0]->text) ==
+               StringView(u8"edited prompt"));
+  }
+
+  STD_TEST(VersionSwitcherRestoresOldAnswerAndItsLaterTurns) {
+    Harness harness;
+
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"question"));
+    harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"old answer"));
+    harness.store.addMessage(0, chat::Role::User, StringView(u8"follow up"));
+    harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"later"));
+    harness.sync();
+    harness.arrange(900.0f, 600.0f);
+
+    chatui::MessageList *list = harness.ui->main()->messages();
+    auto *oldView = static_cast<chatui::MessageView *>(list->child(1));
+
+    harness.click(oldView->regenerateButton());
+    STD_INSIST(harness.actions.regenerates == 1);
+
+    harness.sync();
+    harness.arrange(900.0f, 600.0f);
+
+    auto *newView = static_cast<chatui::MessageView *>(list->child(1));
+
+    STD_INSIST(newView->versionSwitcherVisible());
+    STD_INSIST(newView->versionCountText() == StringView(u8"2 / 2"));
+    STD_INSIST(!newView->previousVersionButton()->Disabled());
+    STD_INSIST(newView->nextVersionButton()->Disabled());
+
+    harness.click(newView->previousVersionButton());
+
+    STD_INSIST(harness.actions.versionPicks == 1);
+    harness.sync();
+    harness.arrange(900.0f, 600.0f);
+
+    chat::Conversation *conversation = harness.store.activeConversation();
+
+    STD_INSIST(conversation->messages.length() == 4);
+    STD_INSIST(StringView(conversation->messages[1]->text) ==
+               StringView(u8"old answer"));
+    STD_INSIST(StringView(conversation->messages[3]->text) ==
+               StringView(u8"later"));
+
+    auto *restored = static_cast<chatui::MessageView *>(list->child(1));
+
+    STD_INSIST(restored->versionSwitcherVisible());
+    STD_INSIST(restored->versionCountText() == StringView(u8"1 / 2"));
+    STD_INSIST(restored->previousVersionButton()->Disabled());
+    STD_INSIST(!restored->nextVersionButton()->Disabled());
   }
 
   STD_TEST(ComposerMouseSelectionAndOutsideReleaseWork) {

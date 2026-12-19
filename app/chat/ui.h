@@ -69,6 +69,13 @@ inline constexpr cx::f32 composerMaxWidth = 776.0f;
 inline constexpr cx::f32 sendButtonSize = 34.0f;
 inline constexpr cx::f32 copyButtonWidth = 28.0f;
 inline constexpr cx::f32 copyButtonHeight = 28.0f;
+inline constexpr cx::f32 versionButtonWidth = 24.0f;
+inline constexpr cx::f32 versionLabelWidth = 44.0f;
+inline constexpr cx::f32 versionControlGap = 2.0f;
+inline constexpr cx::f32 versionControlWidth =
+    2.0f * versionButtonWidth + versionLabelWidth +
+    2.0f * versionControlGap;
+inline constexpr cx::f32 versionActionsGap = 8.0f;
 inline constexpr cx::f32 answerCopyGap = 8.0f;
 inline constexpr cx::f32 rowButtonHeight = 40.0f;
 inline constexpr cx::f32 deleteButtonWidth = 28.0f;
@@ -132,6 +139,10 @@ struct AppActions {
     return false;
   }
   virtual bool regenerateMessage(chat::Message *message) {
+    (void)message;
+    return false;
+  }
+  virtual bool selectMessageVersion(chat::Message *message) {
     (void)message;
     return false;
   }
@@ -293,6 +304,18 @@ public:
   void paint(cx::DrawList &out) const override;
 };
 
+// The previous/next arrows of the version switcher under a message.
+class VersionNavButton : public cx::Button {
+public:
+  explicit VersionNavButton(bool next) noexcept;
+
+  cx::Size measureContent(cx::Constraints constraints) const override;
+  void paint(cx::DrawList &out) const override;
+
+private:
+  bool next_ = false;
+};
+
 // A picker chip in the composer: the active model or the reasoning effort.
 // It is a Button so clicking opens the corresponding menu; `setText` keeps
 // the same persistent-buffer lifetime rule as the composer's label fitting.
@@ -438,6 +461,10 @@ public:
   void setApp(AppActions *app) noexcept;
   void setBusy(bool busy);
 
+  // Sibling versions under the same parent; shown as "< 1 / 2 >".
+  void setVersions(u32 index, u32 count, chat::Message *previous,
+                   chat::Message *next);
+
   cx::Paragraph *textView() const noexcept { return text_; }
   cx::Paragraph *reasoningView() const noexcept { return reasoning_; }
   cx::MarkdownView *markdownView() const noexcept { return markdownView_; }
@@ -458,6 +485,17 @@ public:
   cx::Button *saveEditButton() const noexcept { return saveEdit_; }
   bool isEditing() const noexcept { return editing_; }
   void cancelEditing() { cancelEdit(); }
+  cx::Button *previousVersionButton() const noexcept {
+    return previousVersionButton_;
+  }
+  cx::Button *nextVersionButton() const noexcept {
+    return nextVersionButton_;
+  }
+  CaptionLabel *versionLabel() const noexcept { return versionLabel_; }
+  bool versionSwitcherVisible() const noexcept { return showVersions_; }
+  stl::StringView versionCountText() const noexcept {
+    return stl::StringView(versionText_);
+  }
 
 protected:
   cx::Size measureContent(cx::Constraints constraints) const override;
@@ -475,6 +513,8 @@ private:
   void cancelEdit();
   void submitEdit();
   void regenerate();
+  void selectPreviousVersion();
+  void selectNextVersion();
 
   chat::Message *message_ = nullptr;
   cx::Paragraph *text_ = nullptr;
@@ -487,6 +527,12 @@ private:
   cx::TextArea *editor_ = nullptr;
   cx::Button *cancelEdit_ = nullptr;
   cx::Button *saveEdit_ = nullptr;
+  VersionNavButton *previousVersionButton_ = nullptr;
+  VersionNavButton *nextVersionButton_ = nullptr;
+  CaptionLabel *versionLabel_ = nullptr;
+  chat::Message *previousVersion_ = nullptr;
+  chat::Message *nextVersion_ = nullptr;
+  stl::Buffer versionText_{};
   AppActions *app_ = nullptr;
   cx::Scroll *scrollOwner_ = nullptr;
   bool reasoningCollapsed_ = false;
@@ -503,10 +549,16 @@ private:
   cx::Rect copyRect_{};
   cx::Rect editRect_{};
   cx::Rect regenerateRect_{};
+  cx::Rect previousVersionRect_{};
+  cx::Rect nextVersionRect_{};
+  cx::Rect versionLabelRect_{};
   cx::Rect editorCard_{};
+  u32 versionIndex_ = 0;
+  u32 versionTotal_ = 1;
   bool showCopy_ = false;
   bool showEdit_ = false;
   bool showRegenerate_ = false;
+  bool showVersions_ = false;
   // Arranged content origin: paint() translates the stored rectangles by the
   // ancestor scroll offset (bounds() carries it, the stored rects do not).
   cx::Point origin_{};

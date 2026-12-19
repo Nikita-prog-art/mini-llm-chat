@@ -627,16 +627,44 @@ bool ChatApp::regenerateMessage(chat::Message *message) {
     return false;
   }
 
-  if (!store_.removeAssistantReply(message)) {
+  chat::Message *placeholder = store_.regenerateReply(message);
+
+  if (placeholder == nullptr) {
     return false;
   }
 
-  startReply();
+  startReplyFor(placeholder);
+  return true;
+}
+
+bool ChatApp::selectMessageVersion(chat::Message *message) {
+  if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+    return false;
+  }
+
+  if (!store_.selectMessageVersion(message)) {
+    return false;
+  }
+
+  save();
+  forceSync();
   return true;
 }
 
 void ChatApp::startReply() {
   if (ui_ == nullptr || streaming_ || chatClient_.active()) {
+    return;
+  }
+
+  chat::Message *placeholder = store_.addMessage(
+      store_.active(), chat::Role::Assistant, stl::StringView(u8""));
+
+  startReplyFor(placeholder);
+}
+
+void ChatApp::startReplyFor(chat::Message *placeholder) {
+  if (ui_ == nullptr || streaming_ || chatClient_.active() ||
+      placeholder == nullptr) {
     return;
   }
 
@@ -646,8 +674,7 @@ void ChatApp::startReply() {
     return;
   }
 
-  streamingMessage_ = store_.addMessage(store_.active(), chat::Role::Assistant,
-                                        stl::StringView(u8""));
+  streamingMessage_ = placeholder;
 
   // Everything the conversation holds before the placeholder, with system
   // turns included in order; the system prompt is a separate request field.

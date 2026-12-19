@@ -88,6 +88,7 @@ public:
 
   bool editMessage(chat::Message *message, stl::StringView text) override;
   bool regenerateMessage(chat::Message *message) override;
+  bool selectMessageVersion(chat::Message *message) override;
 
   void applySettings(stl::StringView title,
                      stl::StringView systemPrompt) override;
@@ -106,6 +107,7 @@ private:
   void startModels();
   void parseModels(stl::StringView json);
   void startReply();
+  void startReplyFor(chat::Message *placeholder);
   u32 effortsForModel(stl::StringView model, u32 &first) const noexcept;
   void finishStreaming(stl::StringView status, bool error);
   void setStatus(stl::StringView text, bool error);

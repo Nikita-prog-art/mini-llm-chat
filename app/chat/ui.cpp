@@ -700,6 +700,25 @@ void RegenerateButton::paint(cx::DrawList &out) const {
                    stl::StringView(u8"\xE2\x86\xBB"));
 }
 
+VersionNavButton::VersionNavButton(bool next) noexcept : next_(next) {
+  setLabel(next ? cx::StringView(u8"Next version")
+                : cx::StringView(u8"Previous version"));
+}
+
+cx::Size VersionNavButton::measureContent(cx::Constraints constraints) const {
+  return cx::clampSize(
+      cx::Size{versionButtonWidth, copyButtonHeight}, constraints);
+}
+
+void VersionNavButton::paint(cx::DrawList &out) const {
+  const cx::ViewRoot *owner = root();
+  const bool hovered = owner != nullptr && owner->hovered() == this;
+
+  paintActionGlyph(out, bounds(), hovered, focused(), Disabled(),
+                   next_ ? stl::StringView(u8"\xE2\x80\xBA")
+                         : stl::StringView(u8"\xE2\x80\xB9"));
+}
+
 ModelPill::ModelPill() noexcept {
   setLabel(cx::StringView());
 }
@@ -1093,20 +1112,29 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   editor_ = editArea;
   cancelEdit_ = root.make<SecondaryButton>();
   saveEdit_ = root.make<cx::Button>();
+  previousVersionButton_ = root.make<VersionNavButton>(false);
+  nextVersionButton_ = root.make<VersionNavButton>(true);
+  versionLabel_ = root.make<CaptionLabel>(12.0f);
 
-  thought_->setClick(cx::actionOf(this, &MessageView::toggleReasoning));
+  thought_->setClick(cx::actionOf<&MessageView::toggleReasoning>(this));
   thought_->setCollapsed(reasoningCollapsed_);
-  copy_->setClick(cx::actionOf(this, &MessageView::copyAnswer));
-  edit_->setClick(cx::actionOf(this, &MessageView::beginEdit));
-  regenerate_->setClick(cx::actionOf(this, &MessageView::regenerate));
+  copy_->setClick(cx::actionOf<&MessageView::copyAnswer>(this));
+  edit_->setClick(cx::actionOf<&MessageView::beginEdit>(this));
+  regenerate_->setClick(cx::actionOf<&MessageView::regenerate>(this));
   editor_->setFlat(true);
   editor_->setRows(2);
   editor_->setMaxHeight(200.0f);
-  editor_->setSubmit(cx::actionOf(this, &MessageView::submitEdit));
+  editor_->setSubmit(cx::actionOf<&MessageView::submitEdit>(this));
   cancelEdit_->setLabel(cx::StringView(u8"Cancel"));
-  cancelEdit_->setClick(cx::actionOf(this, &MessageView::cancelEdit));
+  cancelEdit_->setClick(cx::actionOf<&MessageView::cancelEdit>(this));
   saveEdit_->setLabel(cx::StringView(u8"Send"));
-  saveEdit_->setClick(cx::actionOf(this, &MessageView::submitEdit));
+  saveEdit_->setClick(cx::actionOf<&MessageView::submitEdit>(this));
+  previousVersionButton_->setClick(
+      cx::actionOf<&MessageView::selectPreviousVersion>(this));
+  nextVersionButton_->setClick(
+      cx::actionOf<&MessageView::selectNextVersion>(this));
+  versionLabel_->setTone(palette::tertiary);
+  versionLabel_->setAlign(cx::TextAlign::Center);
   reasoning_->setMuted(true);
 
   if (system_) {
@@ -1123,6 +1151,9 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   addChild(editor_);
   addChild(cancelEdit_);
   addChild(saveEdit_);
+  addChild(previousVersionButton_);
+  addChild(nextVersionButton_);
+  addChild(versionLabel_);
 
   refresh();
 }
@@ -1173,10 +1204,13 @@ void MessageView::refresh() {
                         (user_ || markdown_) && !message_->text.empty();
   const bool wantEdit = user_ && !system_ && !editing_;
   const bool wantRegenerate = !user_ && !system_ && markdown_;
+  const bool wantVersions =
+      versionTotal_ > 1 && (user_ || markdown_) && !editing_;
   const bool changed =
       rich_ != useRich || hasReasoning_ != reasoningPresent ||
       showCopy_ != wantCopy || showEdit_ != wantEdit ||
-      showRegenerate_ != wantRegenerate || text_->Text() != wantedText ||
+      showRegenerate_ != wantRegenerate || showVersions_ != wantVersions ||
+      text_->Text() != wantedText ||
       markdownView_->Text() != wantedMarkdown ||
       reasoning_->Text() != wantedReasoning;
 
@@ -1202,6 +1236,7 @@ void MessageView::refresh() {
   showCopy_ = wantCopy;
   showEdit_ = wantEdit;
   showRegenerate_ = wantRegenerate;
+  showVersions_ = wantVersions;
   setBusy(busy_);
   invalidate();
 }
@@ -1239,6 +1274,57 @@ void MessageView::setBusy(bool busy) {
   }
   if (saveEdit_ != nullptr) {
     saveEdit_->setDisabled(busy_);
+  }
+  if (previousVersionButton_ != nullptr) {
+    previousVersionButton_->setDisabled(busy_ || previousVersion_ == nullptr);
+  }
+  if (nextVersionButton_ != nullptr) {
+    nextVersionButton_->setDisabled(busy_ || nextVersion_ == nullptr);
+  }
+}
+
+void MessageView::setVersions(u32 index, u32 count, chat::Message *previous,
+                              chat::Message *next) {
+  versionIndex_ = index;
+  versionTotal_ = count > 0 ? count : 1;
+  previousVersion_ = previous;
+  nextVersion_ = next;
+  versionText_.reset();
+
+  if (versionTotal_ > 1 && versionLabel_ != nullptr) {
+    char number[48];
+
+    const int length = snprintf(
+        number, sizeof(number), "%u / %u", versionIndex_ + 1, versionTotal_);
+
+    if (length > 0 && static_cast<size_t>(length) < sizeof(number)) {
+      versionText_.append(number, static_cast<size_t>(length));
+    }
+    versionLabel_->setText(stl::StringView(versionText_));
+  } else if (versionLabel_ != nullptr) {
+    versionLabel_->setText(stl::StringView());
+  }
+
+  if (previousVersionButton_ != nullptr) {
+    previousVersionButton_->setDisabled(busy_ || previousVersion_ == nullptr);
+  }
+  if (nextVersionButton_ != nullptr) {
+    nextVersionButton_->setDisabled(busy_ || nextVersion_ == nullptr);
+  }
+
+  refresh();
+  invalidate();
+}
+
+void MessageView::selectPreviousVersion() {
+  if (!busy_ && app_ != nullptr && previousVersion_ != nullptr) {
+    (void)app_->selectMessageVersion(previousVersion_);
+  }
+}
+
+void MessageView::selectNextVersion() {
+  if (!busy_ && app_ != nullptr && nextVersion_ != nullptr) {
+    (void)app_->selectMessageVersion(nextVersion_);
   }
 }
 
@@ -1374,7 +1460,7 @@ cx::Size MessageView::measureContent(cx::Constraints constraints) const {
                           : 1.0f;
     const f32 textHeight =
         text_->measure(cx::Constraints{inner, cx::unboundedSize}).h;
-    const bool actions = showCopy_ || showEdit_;
+    const bool actions = showCopy_ || showEdit_ || showVersions_;
     const f32 actionsHeight = actions ? 6.0f + copyButtonHeight : 0.0f;
 
     return cx::clampSize(
@@ -1405,7 +1491,7 @@ cx::Size MessageView::measureContent(cx::Constraints constraints) const {
 
   height += measureHeight(answer, width > 1.0f ? width : 1.0f);
 
-  if (showCopy_ || showRegenerate_) {
+  if (showCopy_ || showRegenerate_ || showVersions_) {
     height += answerCopyGap + copyButtonHeight;
   }
 
@@ -1425,12 +1511,42 @@ void MessageView::arrangeContent(cx::Rect content) {
   copyRect_ = cx::Rect{};
   editRect_ = cx::Rect{};
   regenerateRect_ = cx::Rect{};
+  previousVersionRect_ = cx::Rect{};
+  nextVersionRect_ = cx::Rect{};
+  versionLabelRect_ = cx::Rect{};
   editorCard_ = cx::Rect{};
 
   const auto hide = [](cx::View *view) {
     if (view != nullptr) {
       view->arrange(cx::Rect{});
     }
+  };
+  const auto hideVersions = [&]() {
+    hide(previousVersionButton_);
+    hide(nextVersionButton_);
+    hide(versionLabel_);
+  };
+  const auto arrangeVersions = [&](f32 x, f32 y) {
+    if (!showVersions_ || previousVersionButton_ == nullptr ||
+        nextVersionButton_ == nullptr || versionLabel_ == nullptr) {
+      hideVersions();
+      return;
+    }
+
+    previousVersionRect_ =
+        cx::Rect{x, y, versionButtonWidth, copyButtonHeight};
+    previousVersionButton_->arrange(previousVersionRect_);
+
+    versionLabelRect_ = cx::Rect{
+        x + versionButtonWidth + versionControlGap, y, versionLabelWidth,
+        copyButtonHeight};
+    versionLabel_->arrange(versionLabelRect_);
+
+    nextVersionRect_ =
+        cx::Rect{x + versionButtonWidth + versionControlGap +
+                     versionLabelWidth + versionControlGap,
+                 y, versionButtonWidth, copyButtonHeight};
+    nextVersionButton_->arrange(nextVersionRect_);
   };
 
   if (user_) {
@@ -1470,10 +1586,11 @@ void MessageView::arrangeContent(cx::Rect content) {
       hide(copy_);
       hide(edit_);
       hide(regenerate_);
+      hideVersions();
       return;
     }
 
-    const bool actions = showCopy_ || showEdit_;
+    const bool actions = showCopy_ || showEdit_ || showVersions_;
     const f32 actionsHeight = actions ? 6.0f + copyButtonHeight : 0.0f;
     const f32 bubbleHeight =
         content.h > actionsHeight ? content.h - actionsHeight : content.h;
@@ -1498,10 +1615,15 @@ void MessageView::arrangeContent(cx::Rect content) {
 
     const u32 actionCount = (showCopy_ ? 1u : 0u) + (showEdit_ ? 1u : 0u);
     const f32 gap = 6.0f;
-    const f32 total = static_cast<f32>(actionCount) * copyButtonWidth +
-                      (actionCount > 1 ? gap : 0.0f);
-    f32 actionX = content.x + content.w - total;
+    const f32 actionWidth = static_cast<f32>(actionCount) * copyButtonWidth +
+                            (actionCount > 1 ? gap : 0.0f);
+    const f32 versionsWidth =
+        showVersions_ ? versionControlWidth : 0.0f;
+    const f32 between =
+        showVersions_ && actionCount > 0 ? versionActionsGap : 0.0f;
     const f32 actionY = bubble_.y + bubble_.h + 6.0f;
+    f32 actionX = content.x + content.w - versionsWidth - between -
+                  actionWidth;
 
     if (copy_ != nullptr) {
       if (showCopy_) {
@@ -1521,6 +1643,11 @@ void MessageView::arrangeContent(cx::Rect content) {
       } else {
         hide(edit_);
       }
+    }
+    if (showVersions_) {
+      arrangeVersions(content.x + content.w - versionControlWidth, actionY);
+    } else {
+      hideVersions();
     }
     return;
   }
@@ -1571,10 +1698,20 @@ void MessageView::arrangeContent(cx::Rect content) {
   hide(cancelEdit_);
   hide(saveEdit_);
 
-  if (showCopy_ || showRegenerate_) {
+  if (showCopy_ || showRegenerate_ || showVersions_) {
     y += answerHeight + answerCopyGap;
 
     f32 actionX = content.x - 6.0f;
+
+    if (showVersions_) {
+      arrangeVersions(actionX, y);
+      actionX += versionControlWidth;
+      if (showCopy_ || showRegenerate_) {
+        actionX += versionActionsGap;
+      }
+    } else {
+      hideVersions();
+    }
 
     if (copy_ != nullptr) {
       if (showCopy_) {
@@ -1597,6 +1734,7 @@ void MessageView::arrangeContent(cx::Rect content) {
   } else {
     hide(copy_);
     hide(regenerate_);
+    hideVersions();
   }
 }
 
@@ -1785,6 +1923,11 @@ void MessageList::sync(chat::ChatStore &store) {
     bubble->setMarkdown(
         message->role == chat::Role::Assistant &&
         !(streaming_ && isLive));
+
+    const chat::MessageVersions versions = store.versionsOf(message);
+
+    bubble->setVersions(versions.index, versions.count, versions.previous,
+                        versions.next);
 
     if (isLive) {
       live_ = bubble;

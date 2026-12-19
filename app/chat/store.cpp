@@ -136,6 +136,51 @@ bool isU64Number(double value) noexcept {
 bool isU32Number(double value) noexcept {
   return finiteNumber(value) && value >= 0.0 && value < 4294967296.0;
 }
+
+Message *makeMessage(stl::ObjPool *pool, Conversation *conversation, Role role,
+                     stl::StringView text) {
+  Message *message = pool->make<Message>();
+
+  message->text.bindPool(pool);
+  message->reasoning.bindPool(pool);
+  message->id = conversation->nextMessageId++;
+  message->role = role;
+
+  if (!text.empty()) {
+    message->text.append(text.data(), text.length());
+  }
+
+  conversation->allMessages.pushBack(message);
+
+  return message;
+}
+
+void rebuildPath(Conversation *conversation) {
+  conversation->messages.clear();
+
+  Message *current = conversation->selectedRoot;
+  size_t guard = 0;
+
+  while (current != nullptr && guard <= conversation->allMessages.length()) {
+    conversation->messages.pushBack(current);
+    current = current->selectedChild;
+    ++guard;
+  }
+}
+
+void removeFromAll(Conversation *conversation, Message *message) {
+  for (size_t i = 0; i < conversation->allMessages.length(); ++i) {
+    if (conversation->allMessages[i] != message) {
+      continue;
+    }
+
+    for (size_t j = i; j + 1 < conversation->allMessages.length(); ++j) {
+      conversation->allMessages.mut(j) = conversation->allMessages[j + 1];
+    }
+    conversation->allMessages.popBack();
+    return;
+  }
+}
 } // namespace
 
 stl::StringView roleName(Role role) noexcept {
@@ -310,16 +355,18 @@ Message *ChatStore::addMessage(u32 chatIndex, Role role, stl::StringView text) {
     return nullptr;
   }
 
-  Message *message = pool_->make<Message>();
-  message->text.bindPool(pool_.mutPtr());
-  message->reasoning.bindPool(pool_.mutPtr());
+  Message *message =
+      makeMessage(pool_.mutPtr(), conversation, role, text);
+  Message *last = conversation->messages.empty()
+                      ? nullptr
+                      : conversation->messages.back();
 
-  message->role = role;
-
-  if (!text.empty()) {
-    message->text.append(text.data(), text.length());
+  message->parent = last;
+  if (last != nullptr) {
+    last->selectedChild = message;
+  } else {
+    conversation->selectedRoot = message;
   }
-
   conversation->messages.pushBack(message);
   conversation->lastActivity = ++activity_;
 
@@ -360,6 +407,8 @@ void ChatStore::clearMessages(u32 chatIndex) {
   }
 
   conversation->messages.clear();
+  conversation->allMessages.clear();
+  conversation->selectedRoot = nullptr;
   conversation->title = stl::Buffer(u8"New chat");
   bump();
 }
@@ -371,7 +420,28 @@ void ChatStore::removeLastMessage(u32 chatIndex) {
     return;
   }
 
-  conversation->messages.popBack();
+  Message *message = conversation->messages.back();
+  Message *previous = nullptr;
+
+  for (size_t i = 0; i < conversation->allMessages.length(); ++i) {
+    Message *candidate = conversation->allMessages[i];
+
+    if (candidate == message) {
+      break;
+    }
+    if (candidate->parent == message->parent) {
+      previous = candidate;
+    }
+  }
+
+  if (message->parent != nullptr) {
+    message->parent->selectedChild = previous;
+  } else {
+    conversation->selectedRoot = previous;
+  }
+
+  removeFromAll(conversation, message);
+  rebuildPath(conversation);
   bump();
 }
 
@@ -380,6 +450,49 @@ bool ChatStore::editMessage(Message *message, stl::StringView text) {
 
   if (conversation == nullptr || message == nullptr) {
     return false;
+  }
+
+  bool visible = false;
+
+  for (size_t i = 0; i < conversation->messages.length(); ++i) {
+    if (conversation->messages[i] == message) {
+      visible = true;
+      break;
+    }
+  }
+
+  if (!visible || message->role != Role::User) {
+    return false;
+  }
+
+  const stl::StringView trimmed = text.stripSpace();
+
+  if (trimmed.empty()) {
+    return false;
+  }
+
+  Message *edited =
+      makeMessage(pool_.mutPtr(), conversation, Role::User, trimmed);
+
+  edited->parent = message->parent;
+  if (message->parent != nullptr) {
+    message->parent->selectedChild = edited;
+  } else {
+    conversation->selectedRoot = edited;
+  }
+
+  rebuildPath(conversation);
+  conversation->lastActivity = ++activity_;
+  bump();
+
+  return true;
+}
+
+Message *ChatStore::regenerateReply(Message *message) {
+  Conversation *conversation = activeConversation();
+
+  if (conversation == nullptr || message == nullptr) {
+    return nullptr;
   }
 
   size_t index = conversation->messages.length();
@@ -391,27 +504,24 @@ bool ChatStore::editMessage(Message *message, stl::StringView text) {
     }
   }
 
-  if (index >= conversation->messages.length() ||
-      message->role != Role::User) {
-    return false;
+  if (index >= conversation->messages.length() || index == 0 ||
+      message->role != Role::Assistant ||
+      conversation->messages[index - 1]->role != Role::User) {
+    return nullptr;
   }
 
-  const stl::StringView trimmed = text.stripSpace();
+  Message *question = conversation->messages[index - 1];
+  Message *reply =
+      makeMessage(pool_.mutPtr(), conversation, Role::Assistant,
+                  stl::StringView());
 
-  if (trimmed.empty()) {
-    return false;
-  }
-
-  message->text.assign(trimmed);
-
-  while (conversation->messages.length() > index + 1) {
-    conversation->messages.popBack();
-  }
-
+  reply->parent = question;
+  question->selectedChild = reply;
+  rebuildPath(conversation);
   conversation->lastActivity = ++activity_;
   bump();
 
-  return true;
+  return reply;
 }
 
 bool ChatStore::removeAssistantReply(Message *message) {
@@ -436,11 +546,105 @@ bool ChatStore::removeAssistantReply(Message *message) {
     return false;
   }
 
-  while (conversation->messages.length() > index) {
-    conversation->messages.popBack();
+  conversation->messages[index - 1]->selectedChild = nullptr;
+  rebuildPath(conversation);
+  conversation->lastActivity = ++activity_;
+  bump();
+
+  return true;
+}
+
+MessageVersions ChatStore::versionsOf(Message const *message) const noexcept {
+  Conversation const *conversation = activeConversation();
+
+  if (conversation == nullptr || message == nullptr) {
+    return MessageVersions{};
   }
 
-  conversation->lastActivity = ++activity_;
+  u32 index = 0;
+  u32 count = 0;
+  Message *previous = nullptr;
+  Message *before = nullptr;
+  Message *after = nullptr;
+  bool found = false;
+
+  for (size_t i = 0; i < conversation->allMessages.length(); ++i) {
+    Message *candidate = conversation->allMessages[i];
+
+    if (candidate->parent != message->parent) {
+      continue;
+    }
+
+    if (candidate == message) {
+      found = true;
+      index = count;
+      before = previous;
+    } else if (found && after == nullptr) {
+      after = candidate;
+    }
+
+    previous = candidate;
+    ++count;
+  }
+
+  if (!found) {
+    return MessageVersions{};
+  }
+
+  MessageVersions versions;
+
+  versions.index = index;
+  versions.count = count;
+  versions.previous = before;
+  versions.next = after;
+
+  return versions;
+}
+
+bool ChatStore::selectMessageVersion(Message *message) {
+  Conversation *conversation = activeConversation();
+
+  if (conversation == nullptr || message == nullptr) {
+    return false;
+  }
+
+  bool inTree = false;
+
+  for (size_t i = 0; i < conversation->allMessages.length(); ++i) {
+    if (conversation->allMessages[i] == message) {
+      inTree = true;
+      break;
+    }
+  }
+
+  if (!inTree) {
+    return false;
+  }
+
+  if (message->parent != nullptr) {
+    bool parentVisible = false;
+
+    for (size_t i = 0; i < conversation->messages.length(); ++i) {
+      if (conversation->messages[i] == message->parent) {
+        parentVisible = true;
+        break;
+      }
+    }
+
+    if (!parentVisible) {
+      return false;
+    }
+
+    message->parent->selectedChild = message;
+  } else {
+    if (conversation->messages.empty()) {
+      return false;
+    }
+
+    conversation->selectedRoot = message;
+  }
+
+  rebuildPath(conversation);
   bump();
 
   return true;
@@ -641,6 +845,34 @@ bool ChatStore::load(stl::StringView path) {
       if (JsonNode const *messages =
               entry->member(stl::StringView(u8"messages"));
           messages != nullptr && messages->type() == JsonType::Array) {
+        const auto readId = [](JsonNode const *node, u64 &value) {
+          if (node != nullptr && node->type() == JsonType::Number &&
+              isU64Number(node->number())) {
+            value = static_cast<u64>(node->number());
+            return true;
+          }
+          return false;
+        };
+
+        bool treeFormat =
+            entry->member(stl::StringView(u8"selected_root")) != nullptr ||
+            entry->member(stl::StringView(u8"next_message_id")) != nullptr;
+
+        if (!treeFormat && messages->size() > 0) {
+          JsonNode const *first = messages->at(0);
+
+          if (first != nullptr && first->type() == JsonType::Object &&
+              first->member(stl::StringView(u8"id")) != nullptr) {
+            treeFormat = true;
+          }
+        }
+
+        stl::Vector<Message *> parsed;
+        stl::Vector<u64> ids;
+        stl::Vector<u64> parentIds;
+        stl::Vector<u64> childIds;
+        u64 maxId = 0;
+
         for (u32 m = 0; m < messages->size(); ++m) {
           JsonNode const *item = messages->at(m);
 
@@ -670,8 +902,93 @@ bool ChatStore::load(stl::StringView path) {
                                       reasoningValue->string().length());
           }
 
-          conversation->messages.pushBack(message);
+          u64 id = 0;
+          u64 parentId = 0;
+          u64 childId = 0;
+
+          if (treeFormat) {
+            if (!readId(item->member(stl::StringView(u8"id")), id)) {
+              id = maxId + 1;
+            }
+            (void)readId(item->member(stl::StringView(u8"parent")), parentId);
+            (void)readId(
+                item->member(stl::StringView(u8"selected_child")), childId);
+            if (id > maxId) {
+              maxId = id;
+            }
+          } else {
+            id = static_cast<u64>(parsed.length()) + 1;
+            maxId = id;
+          }
+
+          message->id = id;
+          ids.pushBack(id);
+          parentIds.pushBack(parentId);
+          childIds.pushBack(childId);
+          conversation->allMessages.pushBack(message);
+          parsed.pushBack(message);
         }
+
+        if (treeFormat) {
+          const auto findById = [&](u64 id) -> Message * {
+            if (id == 0) {
+              return nullptr;
+            }
+            for (size_t k = 0; k < ids.length(); ++k) {
+              if (ids[k] == id) {
+                return parsed[k];
+              }
+            }
+            return nullptr;
+          };
+
+          for (size_t k = 0; k < parsed.length(); ++k) {
+            parsed[k]->parent = findById(parentIds[k]);
+            parsed[k]->selectedChild = findById(childIds[k]);
+          }
+
+          u64 rootId = 0;
+          Message *root = nullptr;
+
+          if (readId(entry->member(stl::StringView(u8"selected_root")),
+                     rootId)) {
+            root = findById(rootId);
+          }
+          if (root == nullptr) {
+            for (size_t k = 0; k < parsed.length(); ++k) {
+              if (parsed[k]->parent == nullptr) {
+                root = parsed[k];
+                break;
+              }
+            }
+          }
+          conversation->selectedRoot = root;
+
+          u64 nextId = 0;
+
+          if (readId(entry->member(stl::StringView(u8"next_message_id")),
+                     nextId) &&
+              nextId > maxId) {
+            conversation->nextMessageId = nextId;
+          } else {
+            conversation->nextMessageId = maxId + 1;
+          }
+          if (conversation->nextMessageId == 0) {
+            conversation->nextMessageId = 1;
+          }
+        } else {
+          for (size_t k = 0; k < parsed.length(); ++k) {
+            parsed[k]->parent = k == 0 ? nullptr : parsed[k - 1];
+            if (k > 0) {
+              parsed[k - 1]->selectedChild = parsed[k];
+            }
+          }
+          conversation->selectedRoot =
+              parsed.empty() ? nullptr : parsed[0];
+          conversation->nextMessageId = parsed.length() + 1;
+        }
+
+        rebuildPath(conversation);
       }
     }
   }
@@ -732,10 +1049,34 @@ void ChatStore::serialize(stl::Buffer &out) const {
         static_cast<size_t>(activityLength) < sizeof(number)) {
       out.append(number, static_cast<size_t>(activityLength));
     }
+    appendLiteral(out, ",\"selected_root\":");
+
+    if (conversation->selectedRoot != nullptr) {
+      const int rootLength =
+          snprintf(number, sizeof(number), "%llu",
+                   static_cast<unsigned long long>(
+                       conversation->selectedRoot->id));
+
+      if (rootLength > 0 &&
+          static_cast<size_t>(rootLength) < sizeof(number)) {
+        out.append(number, static_cast<size_t>(rootLength));
+      }
+    } else {
+      appendLiteral(out, "null");
+    }
+
+    const int nextLength =
+        snprintf(number, sizeof(number), ",\"next_message_id\":%llu",
+                 static_cast<unsigned long long>(
+                     conversation->nextMessageId));
+
+    if (nextLength > 0 && static_cast<size_t>(nextLength) < sizeof(number)) {
+      out.append(number, static_cast<size_t>(nextLength));
+    }
     appendLiteral(out, ",\"messages\":[");
 
-    for (size_t m = 0; m < conversation->messages.length(); ++m) {
-      Message const *message = conversation->messages[m];
+    for (size_t m = 0; m < conversation->allMessages.length(); ++m) {
+      Message const *message = conversation->allMessages[m];
 
       if (m != 0) {
         appendLiteral(out, ",");
@@ -749,6 +1090,41 @@ void ChatStore::serialize(stl::Buffer &out) const {
       if (!message->reasoning.empty()) {
         appendLiteral(out, ",\"reasoning\":");
         jsonAppendString(out, stl::StringView(message->reasoning));
+      }
+
+      const int idLength = snprintf(number, sizeof(number), ",\"id\":%llu",
+                                    static_cast<unsigned long long>(message->id));
+
+      if (idLength > 0 && static_cast<size_t>(idLength) < sizeof(number)) {
+        out.append(number, static_cast<size_t>(idLength));
+      }
+
+      appendLiteral(out, ",\"parent\":");
+      if (message->parent != nullptr) {
+        const int parentLength = snprintf(
+            number, sizeof(number), "%llu",
+            static_cast<unsigned long long>(message->parent->id));
+
+        if (parentLength > 0 &&
+            static_cast<size_t>(parentLength) < sizeof(number)) {
+          out.append(number, static_cast<size_t>(parentLength));
+        }
+      } else {
+        appendLiteral(out, "null");
+      }
+
+      appendLiteral(out, ",\"selected_child\":");
+      if (message->selectedChild != nullptr) {
+        const int childLength = snprintf(
+            number, sizeof(number), "%llu",
+            static_cast<unsigned long long>(message->selectedChild->id));
+
+        if (childLength > 0 &&
+            static_cast<size_t>(childLength) < sizeof(number)) {
+          out.append(number, static_cast<size_t>(childLength));
+        }
+      } else {
+        appendLiteral(out, "null");
       }
 
       appendLiteral(out, "}");

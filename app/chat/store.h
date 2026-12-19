@@ -81,16 +81,39 @@ struct Message {
   // Reasoning tokens of a reasoning model, kept apart so the UI can paint them
   // muted or hide them behind a toggle.
   ArenaText reasoning{};
+  // Stable id and branch links. Messages are nodes in a tree: `parent` is the
+  // preceding turn, `selectedChild` is the child followed by the active path.
+  // Siblings under one parent are the alternative versions of a message.
+  u64 id = 0;
+  Message *parent = nullptr;
+  Message *selectedChild = nullptr;
 };
 
 struct Conversation {
   ArenaText title{};
+  // The active path through the branch tree: what the transcript shows and
+  // what a request sends as history.
   stl::Vector<Message *> messages{};
+  // Every message ever kept in this conversation, including versions not on the
+  // active path, in creation order. Sibling versions are ordered by this list.
+  stl::Vector<Message *> allMessages{};
+  // The message followed after the parentless root group and the id allocator
+  // persisted with the tree.
+  Message *selectedRoot = nullptr;
+  u64 nextMessageId = 1;
   // Logical clock of the newest activity in this chat (creation or last added
   // message): the sidebar shows chats newest-first. A monotonic counter rather
   // than wall time keeps the order deterministic and independent of clock
   // resolution across platforms; it is persisted so a reload keeps the order.
   u64 lastActivity = 0;
+};
+
+// Sibling versions of one message (all messages sharing the same parent).
+struct MessageVersions {
+  u32 index = 0;
+  u32 count = 1;
+  Message *previous = nullptr;
+  Message *next = nullptr;
 };
 
 class ChatStore {
@@ -153,14 +176,28 @@ public:
   // was stopped before it produced any text.
   void removeLastMessage(u32 chatIndex);
 
-  // Replaces a user prompt in place and drops every later turn; the caller
-  // starts a fresh reply from the edited history. Returns false for a blank
-  // edit or a message that is not a user prompt of the active chat.
+  // Branches a user prompt: keeps the old prompt and its whole branch, adds an
+  // edited sibling under the same parent and selects it. The caller starts a
+  // fresh reply from the edited history. Returns false for a blank edit or a
+  // message that is not a user prompt on the active path.
   bool editMessage(Message *message, stl::StringView text);
 
-  // Removes an assistant reply and every later turn so the caller can add a
-  // fresh streaming placeholder for the same question.
+  // Branches an assistant answer: adds an empty sibling under the same question
+  // and selects it, preserving the old answer and its later turns. The caller
+  // streams into the returned placeholder.
+  Message *regenerateReply(Message *assistant);
+
+  // Compatibility helper: detaches the visible suffix starting at an assistant
+  // answer without deleting the archived branch. Kept for callers that remove a
+  // reply rather than regenerate it.
   bool removeAssistantReply(Message *message);
+
+  // Sibling version info for the switcher under a message.
+  MessageVersions versionsOf(Message const *message) const noexcept;
+
+  // Selects `message` (a sibling under a parent on the active path) and follows
+  // its saved selected-child chain, rebuilding the visible path.
+  bool selectMessageVersion(Message *message);
 
   Message *lastMessage(u32 chatIndex) noexcept;
 
