@@ -1421,6 +1421,31 @@ STD_TEST_SUITE(ChatUi) {
                StringView(u8"alpha beta\ngamma delta"));
   }
 
+  STD_TEST(UnchangedLiveRefreshDoesNotDirtyTheTree) {
+    Harness harness;
+
+    chat::Message *live = harness.store.addMessage(
+        0, chat::Role::Assistant, StringView(u8"partial"));
+    chatui::MessageList *list = harness.ui->main()->messages();
+
+    list->setStreaming(true);
+    harness.sync();
+    harness.arrange(900.0f, 500.0f);
+
+    list->updateLive(StringView(live->text), StringView(live->reasoning));
+
+    const u64 changed = harness.root.changedCount();
+
+    // The interactive loop calls syncLive every pass; an identical snapshot
+    // must be a no-op so the loop can park and the request fiber can run.
+    list->updateLive(StringView(live->text), StringView(live->reasoning));
+    STD_INSIST(harness.root.changedCount() == changed);
+
+    harness.store.appendContent(live, StringView(u8" more"));
+    list->updateLive(StringView(live->text), StringView(live->reasoning));
+    STD_INSIST(harness.root.changedCount() > changed);
+  }
+
   STD_TEST(OldUserSelectionSurvivesStreamingUpdates) {
     Harness harness;
     cx::clipboard().install(nullptr, nullptr, nullptr);

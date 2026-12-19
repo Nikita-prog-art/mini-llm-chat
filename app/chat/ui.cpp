@@ -991,20 +991,40 @@ void MessageView::refresh() {
   const bool empty = message_->text.empty() && message_->reasoning.empty();
   const bool useRich =
       markdown_ && !user_ && !system_ && !message_->text.empty();
+  const stl::StringView wantedText =
+      useRich ? stl::StringView{}
+              : (empty ? stl::StringView(u8"\xE2\x80\xA6")
+                       : stl::StringView(message_->text));
+  const stl::StringView wantedMarkdown =
+      useRich ? stl::StringView(message_->text) : stl::StringView{};
+  const stl::StringView wantedReasoning(message_->reasoning);
+  const bool reasoningPresent =
+      !message_->reasoning.empty() && !user_;
+  const bool changed =
+      rich_ != useRich || hasReasoning_ != reasoningPresent ||
+      text_->Text() != wantedText ||
+      markdownView_->Text() != wantedMarkdown ||
+      reasoning_->Text() != wantedReasoning;
+
+  if (!changed) {
+    // The frame loop syncs the live message every pass; an unchanged snapshot
+    // must not dirty the tree, or the app fiber spins repainting and never
+    // yields to the request fiber that would deliver the next token.
+    return;
+  }
 
   rich_ = useRich;
 
   if (useRich) {
     text_->setText(stl::StringView{});
-    markdownView_->setText(stl::StringView(message_->text));
+    markdownView_->setText(wantedMarkdown);
   } else {
     markdownView_->setText(stl::StringView{});
-    text_->setText(empty ? stl::StringView(u8"\xE2\x80\xA6")
-                         : stl::StringView(message_->text));
+    text_->setText(wantedText);
   }
 
-  reasoning_->setText(stl::StringView(message_->reasoning));
-  hasReasoning_ = !message_->reasoning.empty() && !user_;
+  reasoning_->setText(wantedReasoning);
+  hasReasoning_ = reasoningPresent;
   invalidate();
 }
 
