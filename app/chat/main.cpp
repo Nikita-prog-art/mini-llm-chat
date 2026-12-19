@@ -11,6 +11,8 @@
 // --send, which makes it a deterministic visual and protocol gate.
 
 #include <app/chat/app.h>
+
+#include <app/chat/ui.h>
 #include <app/chat/fonts.h>
 #include <app/chat/present.h>
 
@@ -18,6 +20,7 @@
 #include <std/mem/obj_pool.h>
 #include <std/thr/coro.h>
 #include <std/thr/io_reactor.h>
+#include <mol/host/clipboard.h>
 #include <mol/host/headless.h>
 #include <mol/host/host.h>
 #ifdef _WIN32
@@ -115,7 +118,8 @@ bool writeBmp(const char *path, cx::Canvas const &canvas) {
 }
 
 // Debug helper: the commands of one frame, in logical coordinates.
-void dumpDrawList(cx::Host &host, cx::DrawList const &list) {
+void dumpDrawList(cx::Host &host, cx::DrawList const &list,
+                  cx::TextBackend *backend = nullptr) {
   const cx::f32 scale = chatpresent::presentationScale(host);
 
   if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
@@ -134,7 +138,10 @@ void dumpDrawList(cx::Host &host, cx::DrawList const &list) {
 
         if (getenv("CHAT_DEBUG_GLYPHS") != nullptr) {
           cx::Glyph glyphScratch[256];
-          const cx::ShapedText shaped = cx::bricksTextBackend().shape(
+          cx::TextBackend &active = backend != nullptr
+                                        ? *backend
+                                        : cx::bricksTextBackend();
+          const cx::ShapedText shaped = active.shape(
               command.text, command.style, glyphScratch, 256);
 
           fprintf(stderr, "    shaped clusters=%zu count=%zu width=%.1f color=%zu\n",
@@ -264,8 +271,9 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
   app.ui()->arrange(cx::Rect{0.0f, 0.0f, host.size().w, host.size().h});
   app.viewRoot().invalidate();
   app.viewRoot().paint(list);
-  dumpDrawList(host, list);
-  chatpresent::paint(list, host.size(), density, frame, scratch);
+  dumpDrawList(host, list, &app.viewRoot().textBackend());
+  chatpresent::paint(list, host.size(), density, frame, scratch,
+                     &app.viewRoot().textBackend());
 
   if (!shotPath.empty()) {
     if (!writeBmp(reinterpret_cast<const char *>(shotPath.data()),
@@ -397,7 +405,7 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
 
         app.viewRoot().takeDamage(consumed);
 
-        dumpDrawList(host, list);
+        dumpDrawList(host, list, &app.viewRoot().textBackend());
 
         if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
           fprintf(stderr,
@@ -408,7 +416,7 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
                                                                  : "damage");
         }
 
-        presenter.present(host, list, damage);
+        presenter.present(host, list, damage, &app.viewRoot().textBackend());
 
         if (!windowShot.empty()) {
           const u64 captureAt =
@@ -574,9 +582,9 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
     }
   }
 
-  // The theme and the text backend must be installed before any tree is built:
-  // bricks read the theme tokens while constructing.
-  chatui::installChatTheme();
+  // The presentation context belongs to the root arena, not process-wide
+  // state: bricks read it through their attached view.
+  const cx::Theme uiTheme = chatui::chatTheme();
 
   // No font file ships with the app: the typography comes from the system. A
   // single face cannot cover the UI (Latin, Cyrillic), symbols, color emoji,
@@ -653,18 +661,22 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
             reinterpret_cast<const char *>(fonts.emojiPath().data()));
   }
 
-  if (fontChain.valid()) {
-    cx::setBricksTextBackend(&fontChain);
-  } else {
+  if (!fontChain.valid()) {
     fprintf(stderr, "chat: no usable system font (%.*s), painting through the stub\n",
             static_cast<int>(why.length()),
             reinterpret_cast<const char *>(why.data()));
   }
 
   if (headless) {
+    cx::Clipboard *appClipboard = pool->make<cx::Clipboard>();
     cx::HeadlessHost host(
         cx::HostConfig{u8"mini-llm-chat", cx::Size{width, height}, 1.0f});
-    cx::ViewRoot root;
+    cx::ViewRoot root(pool);
+    root.setClipboard(appClipboard);
+    root.setBricksTheme(uiTheme);
+    if (fontChain.valid()) {
+      root.setTextBackend(&fontChain);
+    }
     chatapp::ChatApp app(root, baseUrl, statePath, pool, exec);
     u64 stopMs = 0;
 
@@ -711,10 +723,12 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
                        density, exec);
   }
 
-  // The pool owns the window: it lives exactly as long as the arena, and the
-  // app names no platform.
-  cx::Host *hostPtr = cx::createHost(
-      pool, cx::HostConfig{u8"mini-llm-chat", cx::Size{width, height}, 1.0f});
+  // The pool owns the window and the app clipboard: it lives exactly as long
+  // as the arena, and the app names no platform.
+  cx::Clipboard *appClipboard = pool->make<cx::Clipboard>();
+  cx::HostConfig hostConfig{u8"mini-llm-chat", cx::Size{width, height}, 1.0f};
+  hostConfig.clipboard = appClipboard;
+  cx::Host *hostPtr = cx::createHost(pool, hostConfig);
 
   if (hostPtr == nullptr || !hostPtr->available()) {
     fprintf(stderr,
@@ -727,6 +741,11 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
   host.show();
 
   cx::ViewRoot root(pool);
+  root.setClipboard(appClipboard);
+  root.setBricksTheme(uiTheme);
+  if (fontChain.valid()) {
+    root.setTextBackend(&fontChain);
+  }
   chatapp::ChatApp app(root, baseUrl, statePath, pool, exec);
 
   u64 windowShotDelayMs = 0;

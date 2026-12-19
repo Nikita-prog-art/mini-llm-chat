@@ -11,7 +11,7 @@
 namespace chatui {
 using cx::f32;
 
-void installChatTheme() {
+cx::Theme chatTheme() {
   cx::Theme theme = cx::darkTheme();
 
   theme.pageBackground = palette::pageBackground;
@@ -28,19 +28,20 @@ void installChatTheme() {
   theme.gap = 8.0f;
   theme.insetX = 16.0f;
   theme.insetY = 12.0f;
-  cx::setBricksTheme(theme);
+
+  return theme;
 }
+
+void installChatTheme() { cx::setBricksTheme(chatTheme()); }
 
 
 namespace {
-cx::f32 lineHeight() {
-  return cx::bricksTextBackend()
-      .metrics(cx::bricksTheme().textStyle)
-      .lineHeight;
+cx::f32 lineHeight(cx::View const &owner) {
+  return owner.textBackend().metrics(owner.theme().textStyle).lineHeight;
 }
 
-cx::TextMetrics metricsOf(f32 size) {
-  return cx::bricksTextBackend().metrics(cx::TextStyle{size});
+cx::TextMetrics metricsOf(cx::View const &owner, f32 size) {
+  return owner.textBackend().metrics(cx::TextStyle{size});
 }
 
 f32 measureHeight(cx::View *view, f32 width) {
@@ -51,14 +52,14 @@ void setMutedLabel(cx::Label *label) { label->setMuted(true); }
 
 // A single clipped line of text inside a box, vertically centred. The custom
 // rows below draw their own surface and call this for the label.
-void paintLine(cx::DrawList &out, cx::Rect box, stl::StringView text,
-               f32 size, cx::Color color, f32 insetX,
+void paintLine(cx::View const &owner, cx::DrawList &out, cx::Rect box,
+               stl::StringView text, f32 size, cx::Color color, f32 insetX,
                cx::TextAlign align = cx::TextAlign::Start) {
   if (text.empty()) {
     return;
   }
 
-  cx::TextBackend &backend = cx::bricksTextBackend();
+  cx::TextBackend &backend = owner.textBackend();
   const cx::TextStyle style{size};
   const cx::TextMetrics metrics = backend.metrics(style);
   const f32 width = backend.measure(text, style);
@@ -84,14 +85,13 @@ void paintLine(cx::DrawList &out, cx::Rect box, stl::StringView text,
 // Width of `text` at `size`, capped to `maxWidth` with an ellipsis on a
 // cluster boundary, written into a reusable buffer. The caller keeps that
 // buffer alive as long as the label points at its StringView.
-void fitText(stl::Buffer &out, stl::StringView text, f32 size, f32 maxWidth) {
+void fitText(cx::TextBackend &backend, stl::Buffer &out,
+             stl::StringView text, f32 size, f32 maxWidth) {
   out.reset();
 
   if (maxWidth <= 8.0f || text.empty()) {
     return;
   }
-
-  cx::TextBackend &backend = cx::bricksTextBackend();
   const cx::TextStyle style{size};
 
   if (backend.shape(text, style).width <= maxWidth) {
@@ -256,7 +256,7 @@ cx::Size NewChatButton::measureContent(cx::Constraints constraints) const {
 }
 
 void NewChatButton::paint(cx::DrawList &out) const {
-  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Theme &theme = this->theme();
   const cx::Rect box = bounds();
 
   if (focused() && !Disabled()) {
@@ -268,7 +268,7 @@ void NewChatButton::paint(cx::DrawList &out) const {
             Disabled() ? cx::blend(palette::buttonFill,
                                    palette::pageBackground, 0.5f)
                        : palette::buttonFill);
-  paintLine(out, box, Label(), 15.0f, palette::text, 8.0f,
+  paintLine(*this, out, box, Label(), 15.0f, palette::text, 8.0f,
             cx::TextAlign::Center);
 }
 
@@ -312,7 +312,7 @@ cx::Size ChatButton::measureContent(cx::Constraints constraints) const {
 }
 
 void ChatButton::paint(cx::DrawList &out) const {
-  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Theme &theme = this->theme();
   const cx::Rect box = bounds();
   const bool active =
       app_ != nullptr && app_->isActiveChat(conversation_);
@@ -326,7 +326,7 @@ void ChatButton::paint(cx::DrawList &out) const {
               theme.radius + 2.0f, theme.focusRing);
   }
 
-  paintLine(out, box, Label(), 14.0f, palette::text, 10.0f);
+  paintLine(*this, out, box, Label(), 14.0f, palette::text, 10.0f);
 }
 
 void ChatButton::click() {
@@ -357,7 +357,7 @@ cx::Size DeleteChatButton::measureContent(cx::Constraints constraints) const {
 }
 
 void DeleteChatButton::paint(cx::DrawList &out) const {
-  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Theme &theme = this->theme();
   const cx::Rect box = bounds();
 
   if (focused() && !Disabled()) {
@@ -415,7 +415,7 @@ cx::Size ModelButton::measureContent(cx::Constraints constraints) const {
 }
 
 void ModelButton::paint(cx::DrawList &out) const {
-  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Theme &theme = this->theme();
   const cx::Rect box = bounds();
   const bool active =
       app_ != nullptr && app_->isActiveModel(stl::StringView(model_));
@@ -429,7 +429,7 @@ void ModelButton::paint(cx::DrawList &out) const {
               12.0f, theme.focusRing);
   }
 
-  paintLine(out, box, Label(), 14.0f,
+  paintLine(*this, out, box, Label(), 14.0f,
             active ? palette::brandText : palette::secondary, 10.0f);
 }
 
@@ -453,14 +453,14 @@ cx::Size SettingsButton::measureContent(cx::Constraints constraints) const {
 }
 
 void SettingsButton::paint(cx::DrawList &out) const {
-  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Theme &theme = this->theme();
   const cx::Rect box = bounds();
 
   if (focused() && !Disabled()) {
     out.round(box, theme.radius, theme.focusRing);
   }
 
-  paintLine(out, box, Label(), 14.0f, palette::secondary, 8.0f);
+  paintLine(*this, out, box, Label(), 14.0f, palette::secondary, 8.0f);
 }
 
 // ---- small labels --------------------------------------------------------
@@ -480,21 +480,21 @@ void CaptionLabel::setInset(cx::f32 insetX) {
 
 cx::Size CaptionLabel::measureContent(cx::Constraints constraints) const {
   const cx::TextStyle style{size_};
-  const f32 natural = cx::bricksTextBackend().measure(Text(), style);
+  const f32 natural = textBackend().measure(Text(), style);
   const f32 width =
       constraints.unboundedWidth() ? natural : constraints.maxWidth;
 
   return cx::clampSize(
-      cx::Size{width, cx::bricksTextBackend().metrics(style).lineHeight},
+      cx::Size{width, textBackend().metrics(style).lineHeight},
       constraints);
 }
 
 void CaptionLabel::paint(cx::DrawList &out) const {
-  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Theme &theme = this->theme();
   const cx::Color color =
       customTone_ ? tone_ : (Muted() ? theme.muted : theme.text);
 
-  paintLine(out, bounds(), Text(), size_, color, insetX_, Align());
+  paintLine(*this, out, bounds(), Text(), size_, color, insetX_, Align());
 }
 
 ThoughtButton::ThoughtButton() noexcept {
@@ -519,7 +519,7 @@ cx::Size ThoughtButton::measureContent(cx::Constraints constraints) const {
 
 void ThoughtButton::paint(cx::DrawList &out) const {
   const cx::Rect box = bounds();
-  cx::TextBackend &backend = cx::bricksTextBackend();
+  cx::TextBackend &backend = textBackend();
   const cx::TextStyle style{13.0f};
   const cx::TextMetrics metrics = backend.metrics(style);
   const stl::StringView label(u8"Thought");
@@ -538,7 +538,7 @@ void ThoughtButton::paint(cx::DrawList &out) const {
   if (focused()) {
     out.round(cx::Rect{hit.x - 2.0f, hit.y - 2.0f, hit.w + 4.0f,
                        hit.h + 4.0f},
-              8.0f, cx::bricksTheme().focusRing);
+              8.0f, theme().focusRing);
   }
   if (hovered) {
     out.round(hit, 6.0f,
@@ -603,14 +603,14 @@ void CopyAnswerButton::paint(cx::DrawList &out) const {
   if (focused()) {
     out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f,
                        box.h + 4.0f},
-              box.h * 0.5f + 2.0f, cx::bricksTheme().focusRing);
+              box.h * 0.5f + 2.0f, theme().focusRing);
   }
   if (active) {
     out.round(box, box.h * 0.5f, fill);
   }
 
   if (copied()) {
-    const cx::TextBackend &backend = cx::bricksTextBackend();
+    const cx::TextBackend &backend = textBackend();
     const cx::TextStyle style{16.0f};
     const cx::TextMetrics metrics = backend.metrics(style);
     const stl::StringView check(u8"\xE2\x9C\x93");
@@ -635,9 +635,10 @@ void CopyAnswerButton::paint(cx::DrawList &out) const {
 }
 
 namespace {
-void paintActionGlyph(cx::DrawList &out, cx::Rect box, bool hovered,
-                      bool focused, bool disabled, stl::StringView glyph) {
-  const cx::Theme &theme = cx::bricksTheme();
+void paintActionGlyph(cx::View const &owner, cx::DrawList &out,
+                      cx::Rect box, bool hovered, bool focused, bool disabled,
+                      stl::StringView glyph) {
+  const cx::Theme &theme = owner.theme();
   const bool active = (hovered || focused) && !disabled;
   const cx::Color ink = disabled
                             ? palette::caption
@@ -653,7 +654,7 @@ void paintActionGlyph(cx::DrawList &out, cx::Rect box, bool hovered,
               cx::blend(palette::pageBackground, palette::text, 0.06f));
   }
 
-  const cx::TextBackend &backend = cx::bricksTextBackend();
+  const cx::TextBackend &backend = owner.textBackend();
   const cx::TextStyle style{16.0f};
   const cx::TextMetrics metrics = backend.metrics(style);
   const f32 width = backend.measure(glyph, style);
@@ -679,7 +680,7 @@ void EditButton::paint(cx::DrawList &out) const {
   const cx::ViewRoot *owner = root();
   const bool hovered = owner != nullptr && owner->hovered() == this;
 
-  paintActionGlyph(out, bounds(), hovered, focused(), Disabled(),
+  paintActionGlyph(*this, out, bounds(), hovered, focused(), Disabled(),
                    stl::StringView(u8"\xE2\x9C\x8E"));
 }
 
@@ -696,7 +697,7 @@ void RegenerateButton::paint(cx::DrawList &out) const {
   const cx::ViewRoot *owner = root();
   const bool hovered = owner != nullptr && owner->hovered() == this;
 
-  paintActionGlyph(out, bounds(), hovered, focused(), Disabled(),
+  paintActionGlyph(*this, out, bounds(), hovered, focused(), Disabled(),
                    stl::StringView(u8"\xE2\x86\xBB"));
 }
 
@@ -714,7 +715,7 @@ void VersionNavButton::paint(cx::DrawList &out) const {
   const cx::ViewRoot *owner = root();
   const bool hovered = owner != nullptr && owner->hovered() == this;
 
-  paintActionGlyph(out, bounds(), hovered, focused(), Disabled(),
+  paintActionGlyph(*this, out, bounds(), hovered, focused(), Disabled(),
                    next_ ? stl::StringView(u8"\xE2\x80\xBA")
                          : stl::StringView(u8"\xE2\x80\xB9"));
 }
@@ -729,7 +730,7 @@ stl::StringView ModelPill::Text() const noexcept { return Label(); }
 
 cx::Size ModelPill::measureContent(cx::Constraints constraints) const {
   const cx::TextStyle style{13.0f};
-  const cx::TextBackend &backend = cx::bricksTextBackend();
+  const cx::TextBackend &backend = textBackend();
   const f32 textWidth = backend.measure(Label(), style);
   const f32 chevronWidth =
       backend.measure(stl::StringView(u8"\xE2\x96\xBE"), cx::TextStyle{10.0f});
@@ -752,13 +753,13 @@ void ModelPill::paint(cx::DrawList &out) const {
 
   if (focused() && !Disabled()) {
     out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f, box.h + 4.0f},
-              box.h * 0.5f + 2.0f, cx::bricksTheme().focusRing);
+              box.h * 0.5f + 2.0f, theme().focusRing);
   }
 
   out.round(box, box.h * 0.5f, palette::pillBorder);
   out.round(box.inset(1.0f), box.h * 0.5f - 1.0f, fill);
 
-  cx::TextBackend &backend = cx::bricksTextBackend();
+  cx::TextBackend &backend = textBackend();
   const cx::TextStyle chevronStyle{10.0f};
   const stl::StringView chevron(u8"\xE2\x96\xBE");
   const cx::TextMetrics chevronMetrics = backend.metrics(chevronStyle);
@@ -768,7 +769,7 @@ void ModelPill::paint(cx::DrawList &out) const {
                    ? (box.h - chevronMetrics.lineHeight) * 0.5f
                    : 0.0f);
 
-  paintLine(out, box, Label(), 13.0f, palette::brandText, 12.0f);
+  paintLine(*this, out, box, Label(), 13.0f, palette::brandText, 12.0f);
   out.text(cx::Point{box.right() - 12.0f - chevronWidth,
                      chevronTop + chevronMetrics.ascent},
            chevron, palette::brandText, chevronStyle);
@@ -779,13 +780,13 @@ SecondaryButton::SecondaryButton() noexcept = default;
 cx::Size SecondaryButton::measureContent(cx::Constraints constraints) const {
   const f32 width =
       constraints.unboundedWidth() ? 160.0f : constraints.maxWidth;
-  const f32 height = lineHeight() + 2.0f * cx::bricksTheme().insetY;
+  const f32 height = lineHeight(*this) + 2.0f * theme().insetY;
 
   return cx::clampSize(cx::Size{width, height}, constraints);
 }
 
 void SecondaryButton::paint(cx::DrawList &out) const {
-  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Theme &theme = this->theme();
   const cx::Rect box = bounds();
 
   if (focused() && !Disabled()) {
@@ -798,7 +799,7 @@ void SecondaryButton::paint(cx::DrawList &out) const {
             Disabled() ? cx::blend(palette::surface, palette::pageBackground,
                                    0.5f)
                        : palette::surface);
-  paintLine(out, box, Label(), 15.0f,
+  paintLine(*this, out, box, Label(), 15.0f,
             Disabled() ? palette::caption : palette::text, 8.0f,
             cx::TextAlign::Center);
 }
@@ -810,7 +811,7 @@ cx::Size SendButton::measureContent(cx::Constraints constraints) const {
 }
 
 void SendButton::paint(cx::DrawList &out) const {
-  const cx::Theme &theme = cx::bricksTheme();
+  const cx::Theme &theme = this->theme();
   const cx::Rect box = bounds();
   const bool stop = Label() == cx::StringView(u8"Stop");
 
@@ -835,7 +836,7 @@ void SendButton::paint(cx::DrawList &out) const {
     return;
   }
 
-  paintLine(out, box, cx::StringView(u8"\xE2\x86\x91"), 17.0f, palette::text,
+  paintLine(*this, out, box, cx::StringView(u8"\xE2\x86\x91"), 17.0f, palette::text,
             0.0f, cx::TextAlign::Center);
 }
 
@@ -1246,7 +1247,7 @@ void MessageView::copyAnswer() {
     return;
   }
 
-  cx::clipboard().set(stl::StringView(message_->text));
+  clipboard().set(stl::StringView(message_->text));
 
   if (copy_ != nullptr) {
     copy_->markCopied();
@@ -2481,7 +2482,7 @@ void MessageList::copySelection() {
   }
 
   if (out.used() > 0) {
-    cx::clipboard().set(stl::StringView(out));
+    clipboard().set(stl::StringView(out));
   }
 }
 
@@ -2536,7 +2537,7 @@ void MessageList::paint(cx::DrawList &out) const {
 
   const cx::Rect column = columnOf(bounds());
   const cx::TextStyle style{15.0f};
-  const cx::TextMetrics metrics = cx::bricksTextBackend().metrics(style);
+  const cx::TextMetrics metrics = textBackend().metrics(style);
 
   out.clip(bounds());
   out.text(cx::Point{column.x + 4.0f, column.y + 40.0f + metrics.ascent},
@@ -2670,7 +2671,7 @@ void ContextMenu::openInput(cx::Point anchor, cx::TextArea *input) {
   scrollTop_ = 0;
   open_ = true;
   setCanFocus(true);
-  cx::clipboard().refresh();
+  clipboard().refresh();
   invalidate();
 }
 
@@ -2955,7 +2956,7 @@ bool ContextMenu::itemEnabled(u32 index) const {
     case 1:
       return input_->hasSelection();
     case 2:
-      return !cx::clipboard().empty();
+      return !clipboard().empty();
     default:
       return true;
     }
@@ -3219,8 +3220,8 @@ void ContextMenu::paint(cx::DrawList &out) const {
   }
 
   const cx::Rect b = box();
-  const cx::TextStyle style = cx::bricksTheme().textStyle;
-  const cx::TextMetrics metrics = cx::bricksTextBackend().metrics(style);
+  const cx::TextStyle style = theme().textStyle;
+  const cx::TextMetrics metrics = textBackend().metrics(style);
   const u32 visible = visibleCount();
   const bool picker = target_ == Target::Model || target_ == Target::Effort;
 
@@ -3249,7 +3250,7 @@ void ContextMenu::paint(cx::DrawList &out) const {
       const cx::TextStyle checkStyle{13.0f};
       const stl::StringView check(u8"\xE2\x9C\x93");
       const f32 checkWidth =
-          cx::bricksTextBackend().measure(check, checkStyle);
+          textBackend().measure(check, checkStyle);
 
       out.text(cx::Point{item.right() - 10.0f - checkWidth, baseline}, check,
                palette::brandText, checkStyle);
@@ -3370,20 +3371,20 @@ cx::Size SettingsPane::measureContent(cx::Constraints constraints) const {
 void SettingsPane::arrangeContent(cx::Rect content) {
   f32 y = content.y;
 
-  heading_->arrange(cx::Rect{content.x, y, content.w, lineHeight()});
-  y += lineHeight() + 14.0f;
+  heading_->arrange(cx::Rect{content.x, y, content.w, lineHeight(*this)});
+  y += lineHeight(*this) + 14.0f;
 
   titleCaption_->arrange(cx::Rect{content.x, y, content.w, 18.0f});
   y += 18.0f + 4.0f;
 
   title_->arrange(cx::Rect{content.x, y, content.w,
-                           lineHeight() + 2.0f * cx::bricksTheme().insetY});
+                           lineHeight(*this) + 2.0f * theme().insetY});
   y += title_->bounds().h + 16.0f;
 
   promptCaption_->arrange(cx::Rect{content.x, y, content.w, 18.0f});
   y += 18.0f + 4.0f;
 
-  const f32 buttonsHeight = lineHeight() + 2.0f * cx::bricksTheme().insetY;
+  const f32 buttonsHeight = lineHeight(*this) + 2.0f * theme().insetY;
   const f32 promptHeight = content.bottom() - y - 16.0f - buttonsHeight;
 
   prompt_->arrange(cx::Rect{content.x, y, content.w,
@@ -3546,7 +3547,7 @@ void MainPane::applyHeaderText() {
       // The label points into titleShown_: clear it before a refit can grow
       // and replace that buffer.
       title_->setText(stl::StringView());
-      fitText(titleShown_, stl::StringView(titleText_), 15.0f, titleWidth_);
+      fitText(textBackend(), titleShown_, stl::StringView(titleText_), 15.0f, titleWidth_);
       titleDirty_ = false;
       titleFittedWidth_ = titleWidth_;
     }
@@ -3557,7 +3558,7 @@ void MainPane::applyHeaderText() {
 
     if (modelDirty_ || modelFittedWidth_ != width) {
       model_->setText(stl::StringView());
-      fitText(modelShown_, stl::StringView(modelText_), 13.0f, width);
+      fitText(textBackend(), modelShown_, stl::StringView(modelText_), 13.0f, width);
       modelDirty_ = false;
       modelFittedWidth_ = width;
     }
@@ -3568,7 +3569,7 @@ void MainPane::applyHeaderText() {
 
     if (effortDirty_ || effortFittedWidth_ != width) {
       reasoning_->setText(stl::StringView());
-      fitText(effortShown_, stl::StringView(effortText_), 13.0f, width);
+      fitText(textBackend(), effortShown_, stl::StringView(effortText_), 13.0f, width);
       effortDirty_ = false;
       effortFittedWidth_ = width;
     }
@@ -3577,7 +3578,7 @@ void MainPane::applyHeaderText() {
   if (status_ != nullptr) {
     if (statusDirty_ || statusFittedWidth_ != statusWidth_) {
       status_->setText(stl::StringView());
-      fitText(statusShown_, stl::StringView(statusText_), 12.0f, statusWidth_);
+      fitText(textBackend(), statusShown_, stl::StringView(statusText_), 12.0f, statusWidth_);
       statusDirty_ = false;
       statusFittedWidth_ = statusWidth_;
     }
@@ -3682,13 +3683,13 @@ void MainPane::arrangeContent(cx::Rect content) {
   const f32 header = headerHeight;
   const f32 side = 24.0f;
   const f32 titleInset = 30.0f;
-  const f32 titleY = content.y + (header - metricsOf(15.0f).lineHeight) * 0.5f;
+  const f32 titleY = content.y + (header - metricsOf(*this, 15.0f).lineHeight) * 0.5f;
 
   titleWidth_ = content.w - 2.0f * titleInset;
 
   if (title_ != nullptr) {
     title_->arrange(cx::Rect{content.x + titleInset, titleY, titleWidth_,
-                             metricsOf(15.0f).lineHeight});
+                             metricsOf(*this, 15.0f).lineHeight});
   }
 
   const f32 available = content.w - 2.0f * side;

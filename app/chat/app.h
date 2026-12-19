@@ -7,7 +7,7 @@
 
 #include <app/chat/llm_client.h>
 #include <app/chat/store.h>
-#include <app/chat/ui.h>
+#include <app/chat/actions.h>
 
 #include <mol/view/view.h>
 
@@ -16,6 +16,10 @@
 #include <std/mem/obj_pool.h>
 #include <std/str/view.h>
 #include <std/sys/types.h>
+
+namespace chatui {
+class ChatRoot;
+}
 
 namespace chatapp {
 class ChatApp : public chatui::AppActions,

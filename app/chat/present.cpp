@@ -157,7 +157,7 @@ void CanvasBuffer::clear() {
 void Presenter::invalidate() noexcept { full_ = true; }
 
 void Presenter::present(cx::Host &host, cx::DrawList const &list,
-                        cx::Damage const &damage) {
+                        cx::Damage const &damage, cx::TextBackend *backend) {
   const cx::f32 scale = presentationScale(host);
   const cx::Size logical = host.size();
   // At density 1 the canvas is the logical rectangle; above it the host's
@@ -170,7 +170,8 @@ void Presenter::present(cx::Host &host, cx::DrawList const &list,
 
   frame.resize(pixels);
 
-  cx::TextBackend *backend = &cx::bricksTextBackend();
+  cx::TextBackend *active = backend != nullptr ? backend
+                                                   : &cx::bricksTextBackend();
 
   if (full) {
     frame.clear();
@@ -178,11 +179,11 @@ void Presenter::present(cx::Host &host, cx::DrawList const &list,
     if (scale > 1.0f) {
       scaleDisplayList(list, scale, scratch);
 
-      ScaledTextBackend scaled{backend, scale};
+      ScaledTextBackend scaled{active, scale};
 
       cx::rasterize(scratch, frame.canvas, &scaled);
     } else {
-      cx::rasterize(list, frame.canvas, backend);
+      cx::rasterize(list, frame.canvas, active);
     }
 
     host.present(frame.canvas);
@@ -226,31 +227,33 @@ void Presenter::present(cx::Host &host, cx::DrawList const &list,
   if (scale > 1.0f) {
     scaleDisplayList(list, scale, scratch);
 
-    ScaledTextBackend scaled{backend, scale};
+    ScaledTextBackend scaled{active, scale};
 
     cx::rasterize(scratch, frame.canvas, &scaled, physical);
   } else {
-    cx::rasterize(list, frame.canvas, backend, physical);
+    cx::rasterize(list, frame.canvas, active, physical);
   }
 
   host.present(frame.canvas, physical);
 }
 
 void paint(cx::DrawList const &list, cx::Size logical, cx::f32 scale,
-           CanvasBuffer &frame, cx::DrawList &scratch) {
-  cx::TextBackend *backend = &cx::bricksTextBackend();
+           CanvasBuffer &frame, cx::DrawList &scratch,
+           cx::TextBackend *backend) {
+  cx::TextBackend *active = backend != nullptr ? backend
+                                                   : &cx::bricksTextBackend();
 
   if (!(scale > 1.0f)) {
     frame.resize(logical);
     frame.clear();
-    cx::rasterize(list, frame.canvas, backend);
+    cx::rasterize(list, frame.canvas, active);
 
     return;
   }
 
   scaleDisplayList(list, scale, scratch);
 
-  ScaledTextBackend scaled{backend, scale};
+  ScaledTextBackend scaled{active, scale};
 
   frame.resize(cx::Size{logical.w * scale, logical.h * scale});
   frame.clear();

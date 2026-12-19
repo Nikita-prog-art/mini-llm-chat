@@ -256,6 +256,7 @@ and prints `chat headless ok nodes=… commands=… messages=… model=…`.
 | `app/chat/main.cpp` | host selection, frame loop (`poll → pump → sync → arrange → paint`), headless harness, BMP writer |
 | `app/chat/present.{h,cpp}` | CPU present: `ScaledTextBackend` (density), display-list scaling, `Presenter` (persistent canvas, full and damage-limited frames) |
 | `app/chat/app.{h,cpp}` | `ChatApp`: owns the store and both clients, implements the views' command interface, turns sink callbacks into store mutations |
+| `app/chat/actions.h` | lightweight `AppActions` command interface the views call; no brick/store includes |
 | `app/chat/ui.{h,cpp}` | hand-written view tree: `ChatRoot`, `Sidebar`, `ChatRow`, `MainPane`, `MessageList`, `MessageView`, `SettingsPane` |
 | `app/chat/store.{h,cpp}` | `ChatStore`: conversations, messages and persistent strings in one `stl::ObjPool` (shared with the app arena), JSON load/save, revision counter |
 | `app/chat/json.{h,cpp}` | allocation-bounded JSON DOM for the wire format |
@@ -271,6 +272,14 @@ rows and bubbles instead of rebuilding the tree, and the transcript is a custom
 `Scroll` subclass that stacks variable-height wrapped bubbles and uses
 `Scroll`'s sticky-bottom mode to follow streaming answers until the reader
 scrolls up.
+
+Presentation state lives in the arena: `main` gives each `ViewRoot` a
+`BricksContext` in the app pool (`setBricksTheme`, `setTextBackend`,
+`setClipboard`) and the host installs system clipboard hooks on the app's
+`Clipboard`. Bricks resolve theme, text backend and clipboard through their
+attached view; the process-wide `bricksTheme()`/`bricksTextBackend()`/
+`clipboard()` remain only as compatibility defaults for standalone views and
+tests.
 
 ### Toolkit additions (upstreamed to cxmol)
 

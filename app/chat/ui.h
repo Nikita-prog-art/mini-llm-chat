@@ -11,6 +11,7 @@
 // store's structural revision changes and refreshes only the live message while
 // a response streams.
 
+#include <app/chat/actions.h>
 #include <app/chat/store.h>
 
 #include <mol/bricks/bricks.h>
@@ -28,9 +29,9 @@ namespace chatui {
 //
 // The window follows the DeepSeek chat demo: a near-black page, a slightly
 // lighter sidebar, quiet 14px rows and one blue accent for the brand, the
-// active model and the send button. Values are typed here because the brick
-// theme is process-wide; installChatTheme() hands the same tokens to the brick
-// widgets so a Label or a TextArea in the settings pane matches by itself.
+// active model and the send button. chatTheme() returns the tokens; the app
+// installs them on its ViewRoot context so a Label or TextArea in the settings
+// pane matches by itself without process-wide state.
 namespace palette {
 inline constexpr cx::Color pageBackground = cx::rgb(21, 21, 23);
 inline constexpr cx::Color sidebar = cx::rgb(27, 27, 28);
@@ -52,7 +53,10 @@ inline constexpr cx::Color ruleLine = cx::rgb(67, 69, 74);
 inline constexpr cx::Color error = cx::rgb(242, 90, 90);
 } // namespace palette
 
-// Installs the chat look as the process-wide brick theme.
+// The chat look as a value; main installs it on the root context.
+cx::Theme chatTheme();
+// Compatibility helper for legacy standalone callers: sets the process-wide
+// default theme. The app itself uses chatTheme() plus ViewRoot::setBricksTheme.
 void installChatTheme();
 
 // ---- layout tokens -------------------------------------------------------
@@ -83,74 +87,6 @@ inline constexpr cx::f32 contextMenuWidth = 190.0f;
 inline constexpr cx::f32 contextMenuPadding = 6.0f;
 inline constexpr cx::f32 contextMenuItemHeight = 30.0f;
 inline constexpr u32 contextMenuItemCount = 3;
-
-// Commands the views can run. The controller implements this; a view never
-// includes the controller, which keeps the tree unit-testable.
-struct AppActions {
-  virtual ~AppActions() noexcept = default;
-
-  virtual chat::ChatStore &store() noexcept = 0;
-  virtual cx::ViewRoot &viewRoot() noexcept = 0;
-
-  virtual void newChat() = 0;
-  virtual void selectChat(chat::Conversation *conversation) = 0;
-  virtual void deleteChat(chat::Conversation *conversation) = 0;
-  // The row's "..." button asks the controller to open its menu at anchor.
-  virtual void openChatMenu(chat::Conversation *conversation,
-                            cx::Point anchor) = 0;
-  virtual void selectModel(stl::StringView model) = 0;
-
-  // The composer's model and reasoning-effort pickers. Implementations that
-  // do not offer a picker keep the defaults; the tree still paints both pills.
-  virtual void selectReasoningEffort(stl::StringView effort) { (void)effort; }
-  virtual stl::StringView reasoningEffort() const noexcept {
-    return stl::StringView();
-  }
-  virtual void openModelMenu(cx::Point anchor) { (void)anchor; }
-  virtual void openEffortMenu(cx::Point anchor) { (void)anchor; }
-  virtual u32 modelCount() const noexcept { return 0; }
-  virtual stl::StringView modelAt(u32 index) const noexcept {
-    (void)index;
-    return stl::StringView();
-  }
-  virtual u32 reasoningEffortCount() const noexcept { return 0; }
-  virtual stl::StringView reasoningEffortAt(u32 index) const noexcept {
-    (void)index;
-    return stl::StringView();
-  }
-
-  virtual void toggleSettings() = 0;
-  virtual void clearChat() = 0;
-
-  // Selection state for the sidebar's painted highlights.
-  virtual bool
-  isActiveChat(chat::Conversation const *conversation) const noexcept = 0;
-  virtual bool isActiveModel(stl::StringView model) const noexcept = 0;
-
-  // The footer's Send button (or Enter in the input) and Stop.
-  virtual void submit() = 0;
-  virtual void stop() = 0;
-
-  // Message actions: replace a user prompt and resend from it, or discard a
-  // completed assistant answer and ask again from the same history.
-  virtual bool editMessage(chat::Message *message, stl::StringView text) {
-    (void)message;
-    (void)text;
-    return false;
-  }
-  virtual bool regenerateMessage(chat::Message *message) {
-    (void)message;
-    return false;
-  }
-  virtual bool selectMessageVersion(chat::Message *message) {
-    (void)message;
-    return false;
-  }
-
-  // Applied from the settings pane.
-  virtual void applySettings(stl::StringView title,
-                             stl::StringView systemPrompt) = 0;
-};
 
 // ---- small button subclasses (their click action is bound in the ctor) ---
 

@@ -1,5 +1,7 @@
 #include <app/chat/app.h>
 
+#include <app/chat/ui.h>
+
 #include <app/chat/json.h>
 
 #include <mol/bricks/theme.h>
