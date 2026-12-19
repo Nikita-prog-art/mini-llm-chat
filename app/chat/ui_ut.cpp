@@ -22,6 +22,7 @@ struct FakeActions : chatui::AppActions {
   u64 newChats = 0;
   u64 deletes = 0;
   u64 modelPicks = 0;
+  chatui::ChatRoot *ui = nullptr;
   stl::Buffer lastModel{};
   stl::Buffer lastPrompt{};
 
@@ -46,6 +47,12 @@ struct FakeActions : chatui::AppActions {
         ++deletes;
         return;
       }
+    }
+  }
+  void openChatMenu(chat::Conversation *conversation,
+                    cx::Point anchor) override {
+    if (ui != nullptr) {
+      ui->openChatMenu(conversation, anchor);
     }
   }
   void selectModel(stl::StringView model) override {
@@ -85,6 +92,7 @@ struct Harness {
 
     ui = root.make<chatui::ChatRoot>();
     ui->build(root, &actions);
+    actions.ui = ui;
     root.setRoot(ui);
   }
 
@@ -401,18 +409,49 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(harness.store.active() == 1);
   }
 
-  STD_TEST(DeleteButtonDeletesTheConversation) {
+  STD_TEST(EllipsisOpensChatMenuAndMenuDeletesTheConversation) {
     Harness harness;
 
     harness.store.createChat();
+    harness.store.renameChat(1, StringView(u8"Second chat"));
     harness.sync();
     harness.arrange();
 
     auto *row = harness.ui->sidebar()->chatRow(1);
+    chatui::ContextMenu *menu = harness.ui->contextMenu();
 
     STD_INSIST(row != nullptr);
-    harness.click(row->deleteButton());
+    STD_INSIST(menu != nullptr);
 
+    // The "..." button opens a menu; merely opening it must not delete.
+    harness.click(row->deleteButton());
+    STD_INSIST(menu->isOpen());
+    STD_INSIST(harness.actions.deletes == 0);
+    STD_INSIST(harness.store.count() == 2);
+
+    // Clicking outside only dismisses the row menu.
+    cx::Button *newChat = harness.ui->sidebar()->newChatButton();
+    harness.click(newChat);
+    STD_INSIST(!menu->isOpen());
+    STD_INSIST(harness.actions.newChats == 0);
+    STD_INSIST(harness.actions.deletes == 0);
+    STD_INSIST(harness.store.count() == 2);
+
+    // The menu's Delete chat item removes the conversation.
+    harness.click(row->deleteButton());
+    STD_INSIST(menu->isOpen());
+    const cx::Rect item = menu->itemBounds(0);
+    STD_INSIST(item.w > 0.0f);
+
+    cx::Event click;
+    click.type = cx::EventType::MouseDown;
+    click.button = cx::MouseButton::Left;
+    click.pos = item.center();
+    STD_INSIST(harness.root.handle(click));
+    click.type = cx::EventType::MouseUp;
+    harness.root.handle(click);
+
+    STD_INSIST(!menu->isOpen());
     STD_INSIST(harness.actions.deletes == 1);
     STD_INSIST(harness.store.count() == 1);
   }

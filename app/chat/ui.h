@@ -85,6 +85,9 @@ struct AppActions {
   virtual void newChat() = 0;
   virtual void selectChat(chat::Conversation *conversation) = 0;
   virtual void deleteChat(chat::Conversation *conversation) = 0;
+  // The row's "..." button asks the controller to open its menu at anchor.
+  virtual void openChatMenu(chat::Conversation *conversation,
+                            cx::Point anchor) = 0;
   virtual void selectModel(stl::StringView model) = 0;
 
   virtual void toggleSettings() = 0;
@@ -499,6 +502,8 @@ public:
 
   void openTranscript(cx::Point anchor, MessageList *list);
   void openInput(cx::Point anchor, cx::TextArea *input);
+  void openRow(cx::Point anchor, AppActions *app,
+               chat::Conversation *conversation);
   void close();
   bool isOpen() const noexcept;
 
@@ -513,7 +518,7 @@ protected:
   void paint(cx::DrawList &out) const override;
 
 private:
-  enum class Target : u8 { Transcript, Input };
+  enum class Target : u8 { Transcript, Input, Row };
 
   u32 itemCount() const noexcept;
   stl::StringView itemLabel(u32 index) const noexcept;
@@ -524,6 +529,8 @@ private:
 
   MessageList *list_ = nullptr;
   cx::TextArea *input_ = nullptr;
+  AppActions *app_ = nullptr;
+  chat::Conversation *conversation_ = nullptr;
   Target target_ = Target::Transcript;
   cx::Point anchor_{};
   int hover_ = -1;
@@ -645,6 +652,9 @@ public:
   MainPane *main() const noexcept;
   ContextMenu *contextMenu() const noexcept;
 
+  // Opens the "..." menu for a sidebar conversation at a window-space anchor.
+  void openChatMenu(chat::Conversation *conversation, cx::Point anchor);
+
   void paint(cx::DrawList &out) const override;
   bool onEvent(cx::Event const &event) override;
 
@@ -653,6 +663,7 @@ protected:
   void arrangeContent(cx::Rect content) override;
 
 private:
+  AppActions *app_ = nullptr;
   Sidebar *sidebar_ = nullptr;
   MainPane *main_ = nullptr;
   ContextMenu *menu_ = nullptr;

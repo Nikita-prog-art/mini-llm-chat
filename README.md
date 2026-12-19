@@ -39,8 +39,8 @@ and a round send button.
   `$$...$$` source.
 * **Several conversations** in the sidebar, sorted newest-first by the last
   message activity (a new message or a freshly created chat moves to the top):
-  new, select, delete, auto-title from the first user message, rename in the
-  settings pane.
+  new, select, delete (the row's `...` button opens a menu with Delete chat),
+  auto-title from the first user message, rename in the settings pane.
 * **Model picker** filled from `GET /v1/models`, with the active model marked in
   the list.
 * **System prompt** (sent with every request) and the chat title, edited in the

@@ -345,7 +345,7 @@ DeleteChatButton::DeleteChatButton(AppActions *app,
     : app_(app), conversation_(conversation) {
   // The visible mark is painted as three dots (every system has those without
   // asking the symbol face for U+22EF); the label is the accessible name.
-  setLabel(cx::StringView(u8"Delete chat"));
+  setLabel(cx::StringView(u8"Chat actions"));
   setClick(cx::actionOf(this, &DeleteChatButton::click));
 }
 
@@ -375,9 +375,15 @@ void DeleteChatButton::paint(cx::DrawList &out) const {
 }
 
 void DeleteChatButton::click() {
-  if (app_ != nullptr && conversation_ != nullptr) {
-    app_->deleteChat(conversation_);
+  if (app_ == nullptr || conversation_ == nullptr) {
+    return;
   }
+
+  // The dots open a menu; deletion happens only from its Delete chat item.
+  const cx::Rect box = windowBounds();
+  app_->openChatMenu(
+      conversation_,
+      cx::Point{box.x + box.w - contextMenuWidth, box.y + box.h + 4.0f});
 }
 
 ModelButton::ModelButton(AppActions *app, stl::StringView model)
@@ -2021,6 +2027,8 @@ bool ContextMenu::isOpen() const noexcept { return open_; }
 void ContextMenu::openTranscript(cx::Point anchor, MessageList *list) {
   list_ = list;
   input_ = nullptr;
+  app_ = nullptr;
+  conversation_ = nullptr;
   target_ = Target::Transcript;
   anchor_ = anchor;
   hover_ = -1;
@@ -2032,12 +2040,28 @@ void ContextMenu::openTranscript(cx::Point anchor, MessageList *list) {
 void ContextMenu::openInput(cx::Point anchor, cx::TextArea *input) {
   list_ = nullptr;
   input_ = input;
+  app_ = nullptr;
+  conversation_ = nullptr;
   target_ = Target::Input;
   anchor_ = anchor;
   hover_ = -1;
   open_ = true;
   setCanFocus(true);
   cx::clipboard().refresh();
+  invalidate();
+}
+
+void ContextMenu::openRow(cx::Point anchor, AppActions *app,
+                          chat::Conversation *conversation) {
+  list_ = nullptr;
+  input_ = nullptr;
+  app_ = app;
+  conversation_ = conversation;
+  target_ = Target::Row;
+  anchor_ = anchor;
+  hover_ = -1;
+  open_ = true;
+  setCanFocus(true);
   invalidate();
 }
 
@@ -2050,9 +2074,12 @@ void ContextMenu::close() {
   hover_ = -1;
   invalidate();
 
-  cx::View *restore = target_ == Target::Input
-                          ? static_cast<cx::View *>(input_)
-                          : static_cast<cx::View *>(list_);
+  cx::View *restore = nullptr;
+  if (target_ == Target::Input) {
+    restore = input_;
+  } else if (target_ == Target::Transcript) {
+    restore = list_;
+  }
   if (restore != nullptr) {
     restore->focus();
   }
@@ -2061,10 +2088,21 @@ void ContextMenu::close() {
 }
 
 u32 ContextMenu::itemCount() const noexcept {
-  return target_ == Target::Input ? 4u : 3u;
+  switch (target_) {
+  case Target::Input:
+    return 4u;
+  case Target::Row:
+    return 1u;
+  default:
+    return 3u;
+  }
 }
 
 stl::StringView ContextMenu::itemLabel(u32 index) const noexcept {
+  if (target_ == Target::Row) {
+    return index == 0 ? stl::StringView(u8"Delete chat")
+                      : stl::StringView();
+  }
   return contextMenuItemLabel(index, target_ == Target::Input);
 }
 
@@ -2126,6 +2164,10 @@ int ContextMenu::itemAt(cx::Point point) const {
 }
 
 bool ContextMenu::itemEnabled(u32 index) const {
+  if (target_ == Target::Row) {
+    return index == 0 && app_ != nullptr && conversation_ != nullptr;
+  }
+
   if (target_ == Target::Input) {
     if (input_ == nullptr) {
       return false;
@@ -2149,6 +2191,17 @@ bool ContextMenu::itemEnabled(u32 index) const {
 
 void ContextMenu::activate(u32 index) {
   if (index >= itemCount() || !itemEnabled(index)) {
+    return;
+  }
+
+  if (target_ == Target::Row) {
+    AppActions *app = app_;
+    chat::Conversation *conversation = conversation_;
+
+    close();
+    if (app != nullptr && conversation != nullptr) {
+      app->deleteChat(conversation);
+    }
     return;
   }
 
@@ -2269,11 +2322,11 @@ bool ContextMenu::onKeyDown(cx::Event const &event) {
     close();
     return true;
   }
-  if (ctrl && event.key == cx::Key::C) {
+  if (target_ != Target::Row && ctrl && event.key == cx::Key::C) {
     activate(1);
     return true;
   }
-  if (ctrl && event.key == cx::Key::A) {
+  if (target_ != Target::Row && ctrl && event.key == cx::Key::A) {
     activate(target_ == Target::Input ? 3u : 1u);
     return true;
   }
@@ -2820,6 +2873,7 @@ ChatRoot::ChatRoot() noexcept = default;
 ChatRoot::~ChatRoot() = default;
 
 void ChatRoot::build(cx::ViewRoot &root, AppActions *app) {
+  app_ = app;
   sidebar_ = root.make<Sidebar>();
   sidebar_->build(root, app);
 
@@ -2838,6 +2892,16 @@ Sidebar *ChatRoot::sidebar() const noexcept { return sidebar_; }
 MainPane *ChatRoot::main() const noexcept { return main_; }
 
 ContextMenu *ChatRoot::contextMenu() const noexcept { return menu_; }
+
+void ChatRoot::openChatMenu(chat::Conversation *conversation,
+                            cx::Point anchor) {
+  if (menu_ == nullptr || app_ == nullptr || conversation == nullptr) {
+    return;
+  }
+
+  menu_->openRow(anchor, app_, conversation);
+  menu_->focus();
+}
 
 bool ChatRoot::onEvent(cx::Event const &event) {
   if (event.type == cx::EventType::MouseDown &&

@@ -64,6 +64,8 @@ public:
   void newChat() override;
   void selectChat(chat::Conversation *conversation) override;
   void deleteChat(chat::Conversation *conversation) override;
+  void openChatMenu(chat::Conversation *conversation,
+                    cx::Point anchor) override;
   void selectModel(stl::StringView model) override;
 
   void toggleSettings() override;

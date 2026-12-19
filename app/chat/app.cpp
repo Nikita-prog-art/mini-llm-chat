@@ -400,6 +400,13 @@ void ChatApp::deleteChat(chat::Conversation *conversation) {
   forceSync();
 }
 
+void ChatApp::openChatMenu(chat::Conversation *conversation,
+                           cx::Point anchor) {
+  if (ui_ != nullptr) {
+    ui_->openChatMenu(conversation, anchor);
+  }
+}
+
 void ChatApp::selectModel(stl::StringView model) {
   store_.setModel(model);
   save();
