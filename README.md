@@ -26,7 +26,7 @@ and a round send button.
   *italic*, inline code, fenced code cards, bullet/ordered lists, blockquotes
   and styled links — with TeX math inside `$...$` / `$$...$$` (and `\(...\)` /
   `\[...\]`): fractions, roots, scripts, Greek letters, operators, sums and
-  integrals with limits, matrices and aligned rows. A formula outside the
+  integrals with limits, matrices, aligned rows and `\boxed` frames. A formula outside the
   supported subset stays visible as its source text. While tokens stream, the
   answer stays plain text.
 * **Text selection and copy**: drag with the left button across the transcript
@@ -297,8 +297,8 @@ and message body need them:
 * [`mol/text/tex.h`](third_party/cxmol/mol/text/tex.h) — the TeX math typesetter:
   `cx::tex::layout(formula, baseSize, display)` returns positioned text/rule
   primitives (or `ok=false` so the caller keeps the source): fractions, roots,
-  scripts, Greek letters, operators, sums/integrals with limits, matrices and
-  aligned rows.
+  scripts, Greek letters, operators, sums/integrals with limits, matrices,
+  aligned rows and `\boxed` frames.
 * [`mol/bricks/markdown.h`](third_party/cxmol/mol/bricks/markdown.h) — the
   `MarkdownView` brick plus its parser/layout: headings, bold/italic, inline
   and fenced code, lists, quotes, rules, styled links, inline `$...$` and
