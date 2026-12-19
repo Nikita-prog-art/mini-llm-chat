@@ -392,6 +392,7 @@ private:
   chat::Message *previousVersion_ = nullptr;
   chat::Message *nextVersion_ = nullptr;
   chat::Message const *mirroredMessage_ = nullptr;
+  u64 boundMessageId_ = 0;
   u32 mirroredTextLength_ = 0;
   u32 mirroredReasoningLength_ = 0;
   bool mirroredMarkdown_ = false;
@@ -504,6 +505,8 @@ private:
   cx::ViewRoot *root_ = nullptr;
   AppActions *app_ = nullptr;
   chat::Conversation const *syncedConversation_ = nullptr;
+  u64 syncedConversationIdentity_ = 0;
+  u64 syncedMessageRevision_ = 0;
   MessageView *live_ = nullptr;
   stl::Vector<MessageView *> spare_;
   bool streaming_ = false;

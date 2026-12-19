@@ -122,6 +122,7 @@ namespace chat {
         sse_.reset();
         future_ = {};
         hasFuture_ = false;
+        requestPool_.reset();
         outcome_ = nullptr;
         done_ = nullptr;
         notified_ = false;
@@ -166,21 +167,24 @@ namespace chat {
         appendBytes(body, u8"]}");
 
         if (exec_ != nullptr) {
-            outcome_ = pool_->make<Outcome>();
-            done_ = stl::Semaphore::create(pool_, 0, exec_);
+            requestPool_ = stl::ObjPool::fromMemory();
+            outcome_ = requestPool_->make<Outcome>();
+            done_ = stl::Semaphore::create(requestPool_.mutPtr(), 0, exec_);
         }
         notified_ = false;
 
         if (!http_->start(stl::StringView(u8"POST"), baseUrl, stl::StringView(u8"/chat/completions"), stl::StringView(body), error, *this)) {
             outcome_ = nullptr;
             done_ = nullptr;
+            requestPool_.reset();
 
             return false;
         }
 
         Outcome* outcome = outcome_;
         stl::Semaphore* sem = done_;
-        future_ = stl::async(exec_, [outcome, sem] {
+        stl::ObjPool::Ref keepAlive = requestPool_;
+        future_ = stl::async(exec_, [outcome, sem, keepAlive] {
             sem->wait();
             ChatResult result;
             result.ok = outcome->ok;
@@ -458,6 +462,7 @@ namespace chat {
         cancel();
         future_ = {};
         hasFuture_ = false;
+        requestPool_.reset();
         outcome_ = nullptr;
         sem_ = nullptr;
         notified_ = false;
@@ -468,20 +473,23 @@ namespace chat {
         tooLarge_ = false;
 
         if (exec_ != nullptr) {
-            outcome_ = pool_->make<Outcome>();
-            sem_ = stl::Semaphore::create(pool_, 0, exec_);
+            requestPool_ = stl::ObjPool::fromMemory();
+            outcome_ = requestPool_->make<Outcome>();
+            sem_ = stl::Semaphore::create(requestPool_.mutPtr(), 0, exec_);
         }
 
         if (!http_->start(stl::StringView(u8"GET"), baseUrl, stl::StringView(u8"/models"), stl::StringView(), error, *this)) {
             outcome_ = nullptr;
             sem_ = nullptr;
+            requestPool_.reset();
 
             return false;
         }
 
         Outcome* outcome = outcome_;
         stl::Semaphore* sem = sem_;
-        future_ = stl::async(exec_, [outcome, sem] {
+        stl::ObjPool::Ref keepAlive = requestPool_;
+        future_ = stl::async(exec_, [outcome, sem, keepAlive] {
             sem->wait();
             ModelsResult result;
             result.ok = outcome->ok;

@@ -783,12 +783,6 @@ namespace chat {
         return entries_[index].value;
     }
 
-    JsonArena::~JsonArena() noexcept {
-        for (size_t i = 0; i < chunks_.length(); ++i) {
-            delete chunks_[i];
-        }
-    }
-
     void JsonArena::reset() noexcept {
         for (size_t i = 0; i < chunks_.length(); ++i) {
             chunks_[i]->reset();
@@ -804,7 +798,7 @@ namespace chat {
         for (;;) {
             if (chunkIndex_ >= chunks_.length()) {
                 const size_t size = count + align < 4096 ? 4096 : count + align;
-                chunks_.pushBack(new stl::Buffer(size));
+                chunks_.pushBack(chunkPool_->make<stl::Buffer>(size));
                 chunkUsed_.pushBack(0);
             }
 

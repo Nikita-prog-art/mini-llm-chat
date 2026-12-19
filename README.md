@@ -260,7 +260,7 @@ exits 1 (and that failure is printed on stderr).
 | `app/chat/app.{h,cpp}` | `ChatApp`: owns the store and both clients, implements the views' command interface, turns sink callbacks into store mutations |
 | `app/chat/actions.h` | lightweight `AppActions` command interface the views call; no brick/store includes |
 | `app/chat/ui.{h,cpp}` | hand-written view tree: `ChatRoot`, `Sidebar`, `ChatRow`, `MainPane`, `MessageList`, `MessageView`, `SettingsPane` |
-| `app/chat/store.{h,cpp}` | `ChatStore`: conversations, messages and persistent strings in one `stl::ObjPool` (shared with the app arena), JSON load/save, revision counter |
+| `app/chat/store.{h,cpp}` | `ChatStore`: root settings + per-chat slots, each chat has its own pool for the title and a message pool for messages/text (cleared/deleted independently), JSON load/save, revision counter |
 | `app/chat/json.{h,cpp}` | allocation-bounded JSON DOM for the wire format |
 | `app/chat/sse.{h,cpp}` | incremental Server-Sent-Events decoder |
 | `app/chat/llm_http.{h,cpp}` | `HttpRequest`: one fiber per HTTP/1.1 request on the IO reactor (plain `http://`, chunked + content-length) |

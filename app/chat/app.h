@@ -24,10 +24,11 @@ class ChatUi;
 namespace chatapp {
 class ChatApp : public chatui::AppActions {
 public:
-  // `pool` is the one arena for the app's document, persistent strings,
-  // interned model ids and network fibers; pass the same pool given to
-  // `root` so the window and its views share one unit of work. `exec` must
-  // outlive the app.
+  // `pool` is the root arena for the app's views, persistent strings,
+  // interned model ids and small per-chat/request lifetime slots; each chat
+  // and each request drops its own child pools at its lifetime boundary. Pass
+  // the same pool given to `root` so the window and its views share one unit
+  // of work. `exec` must outlive the app.
   ChatApp(cx::ViewRoot &root, stl::StringView baseUrl,
           stl::StringView statePath, stl::ObjPool *pool,
           stl::CoroExecutor *exec);
@@ -117,9 +118,10 @@ private:
   void forceSync();
   void save();
 
-  // One arena owns the app's views, document, model ids and persistent
-  // strings. If the caller passed a pool, ownedPool_ is empty and pool_
-  // borrows it; otherwise ownedPool_ is the private fallback.
+  // Root arena for views, model ids and persistent strings; ChatStore owns
+  // per-chat/message pools underneath it and the clients own per-request
+  // pools. If the caller passed a pool, ownedPool_ is empty and pool_ borrows
+  // it; otherwise ownedPool_ is the private fallback.
   stl::ObjPool::Ref ownedPool_;
   stl::ObjPool *pool_ = nullptr;
   cx::ViewRoot &root_;

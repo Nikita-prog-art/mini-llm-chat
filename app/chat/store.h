@@ -3,11 +3,12 @@
 // The chat document: conversations, messages, the selected model and the system
 // prompt, plus the JSON persistence format the desktop app saves to disk.
 //
-// Ownership is the cxmol/stdwin model: one stl::ObjPool owns every conversation,
-// message and persistent string of the document, and the store keeps plain
-// pointer vectors into it, so appending a message allocates exactly one pool
-// block and a conversation list is one flat array. Text is arena-owned
-// (ArenaText), never borrowed from a view.
+// Ownership follows the cxmol/stdwin model in lifetime-sized arenas: the store
+// owns the chat list, settings and its small per-chat slots; each live chat
+// owns a pool for its title and a message pool for its messages/text, and a
+// request owns the pool of its outcome/semaphore. Deleting a chat or clearing
+// its messages drops the corresponding pool instead of leaving dead objects in
+// the app arena. Text is arena-owned (ArenaText), never borrowed from a view.
 //
 // The store is UI agnostic: it knows nothing about cxmol, hosts, HTTP or the
 // frame loop, so the persistence and streaming paths are unit tested headless.
@@ -119,6 +120,20 @@ struct Conversation {
   // than wall time keeps the order deterministic and independent of clock
   // resolution across platforms; it is persisted so a reload keeps the order.
   u64 lastActivity = 0;
+
+  // Store-local identity and a counter of structural transcript changes. The
+  // UI uses them instead of raw pointers to decide whether a reused conversation
+  // or message view still matches after a chat is deleted/cleared.
+  u64 identity = 0;
+  u64 messageRevision = 0;
+
+  // Pool that owns this conversation's messages and their text/reasoning. It
+  // is owned by the ChatStore slot and replaced when messages are cleared.
+  stl::ObjPool *pool() const noexcept { return pool_; }
+
+private:
+  friend class ChatStore;
+  stl::ObjPool *pool_ = nullptr;
 };
 
 // Sibling versions of one message (all messages sharing the same parent).
@@ -169,9 +184,10 @@ public:
   // the revision. Never fails while the pool can allocate.
   Conversation *createChat();
 
-  // Removes the conversation at `index`; the pool keeps the memory until
-  // the store dies. A store always keeps at least one conversation: deleting
-  // the last one replaces it with a fresh empty chat.
+  // Removes the conversation at `index` and drops its chat/message pools
+  // immediately (the small slot object is recycled). A store always keeps at
+  // least one conversation: deleting the last one replaces it with a fresh
+  // empty chat.
   void deleteChat(u32 index);
 
   void renameChat(u32 index, stl::StringView title);
@@ -184,7 +200,8 @@ public:
   Message *appendContent(Message *message, stl::StringView text);
   Message *appendReasoning(Message *message, stl::StringView text);
 
-  // Drops every message of a conversation (and its auto title).
+  // Drops every message of a conversation (and its auto title) by dropping
+  // and recreating that conversation's message pool.
   void clearMessages(u32 chatIndex);
 
   // Drops the newest message, used to remove an assistant placeholder that
@@ -239,17 +256,22 @@ public:
   void touch() noexcept;
 
 private:
+  struct ChatSlot;
+  ChatSlot *acquireSlot();
+  void releaseSlot(ChatSlot *slot) noexcept;
   Conversation *createChatInternal(stl::StringView title);
   void ensureChat();
   void bump() noexcept;
 
   stl::ObjPool::Ref pool_;
-  stl::Vector<Conversation *> chats_{};
+  stl::Vector<ChatSlot *> chats_{};
+  stl::Vector<ChatSlot *> spareSlots_{};
   ArenaText model_{};
   ArenaText reasoningEffort_{};
   ArenaText systemPrompt_{};
   u32 active_ = 0;
   u64 revision_ = 1;
   u64 activity_ = 0;
+  u64 conversationIdentity_ = 0;
 };
 } // namespace chat

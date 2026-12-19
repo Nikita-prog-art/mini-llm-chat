@@ -31,7 +31,7 @@ namespace chat {
     class JsonArena final : public stl::ObjPool {
     public:
         JsonArena() noexcept = default;
-        ~JsonArena() noexcept override;
+        ~JsonArena() noexcept override = default;
 
         void reset() noexcept;
         void* allocate(size_t len) override;
@@ -40,6 +40,8 @@ namespace chat {
     private:
         // Stable chunks: nodes/strings keep their addresses while a parse grows,
         // and a later parse reuses the chunks instead of allocating per event.
+        // The chunk pool owns the Buffer objects; reset() just rewinds them.
+        stl::ObjPool::Ref chunkPool_{stl::ObjPool::fromMemory()};
         stl::Vector<stl::Buffer*> chunks_{};
         stl::Vector<size_t> chunkUsed_{};
         size_t chunkIndex_ = 0;

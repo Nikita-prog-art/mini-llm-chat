@@ -3,12 +3,15 @@
 // Chat-completions (OpenAI-compatible streaming deltas) and model-list clients
 // layered on HttpRequest, SseDecoder and JsonDoc. A start() launches the request
 // on the executor and returns a Future; streamed chat deltas are drained between
-// frames with poll(), and the final outcome is read with result().
+// frames with poll(), and the final outcome is read with result(). Each request
+// allocates its Outcome and Semaphore from its own pool; a cancelled producer
+// keeps that pool alive through its capture until it finishes.
 
 #include "llm_http.h"
 #include "sse.h"
 
 #include <std/lib/buffer.h>
+#include <std/mem/obj_pool.h>
 #include <std/str/view.h>
 #include <std/sys/types.h>
 #include <std/thr/future.h>
@@ -79,6 +82,10 @@ namespace chat {
         HttpRequest* http_;
         SseDecoder sse_;
         stl::ObjPool* pool_;
+        // Owns the current request's Outcome and coroutine Semaphore. Retained
+        // until the next start() so result views stay valid; a cancelled
+        // producer keeps its own Ref until it finishes.
+        stl::ObjPool::Ref requestPool_{};
         JsonDoc* json_ = nullptr;
         stl::CoroExecutor* exec_;
         stl::Semaphore* done_ = nullptr;
@@ -134,6 +141,7 @@ namespace chat {
 
         HttpRequest* http_;
         stl::ObjPool* pool_;
+        stl::ObjPool::Ref requestPool_{};
         stl::CoroExecutor* exec_;
         stl::Semaphore* sem_ = nullptr;
         Outcome* outcome_ = nullptr;

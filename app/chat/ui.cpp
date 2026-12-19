@@ -1046,6 +1046,7 @@ MessageView::~MessageView() = default;
 
 void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
   message_ = message;
+  boundMessageId_ = message != nullptr ? message->id : 0;
   user_ = message != nullptr && message->role == chat::Role::User;
   system_ = message != nullptr && message->role == chat::Role::System;
 
@@ -1109,7 +1110,9 @@ void MessageView::build(cx::ViewRoot &root, chat::Message *message) {
 
 void MessageView::bind(cx::ViewRoot &root, chat::Message *message,
                        bool markdown) {
-  const bool newMessage = message_ != message;
+  const u64 messageId = message != nullptr ? message->id : 0;
+  const bool newMessage =
+      message_ != message || messageId != boundMessageId_;
   if (newMessage) {
     reasoningCollapsed_ = false;
     if (thought_ != nullptr) {
@@ -1127,6 +1130,7 @@ void MessageView::bind(cx::ViewRoot &root, chat::Message *message,
   }
 
   message_ = message;
+  boundMessageId_ = messageId;
   user_ = message != nullptr && message->role == chat::Role::User;
   system_ = message != nullptr && message->role == chat::Role::System;
 
@@ -1852,7 +1856,10 @@ void MessageList::sync(chat::ChatStore &store) {
       conversation != nullptr ? conversation->messages.length() : 0;
 
   bool sameStructure =
-      conversation == syncedConversation_ && count == childCount();
+      conversation != nullptr && conversation == syncedConversation_ &&
+      conversation->identity == syncedConversationIdentity_ &&
+      conversation->messageRevision == syncedMessageRevision_ &&
+      count == childCount();
 
   if (sameStructure) {
     for (size_t i = 0; i < count; ++i) {
@@ -1873,6 +1880,10 @@ void MessageList::sync(chat::ChatStore &store) {
   }
 
   syncedConversation_ = conversation;
+  syncedConversationIdentity_ =
+      conversation != nullptr ? conversation->identity : 0;
+  syncedMessageRevision_ =
+      conversation != nullptr ? conversation->messageRevision : 0;
   (void)clearSelection();
   live_ = nullptr;
   lastClickValid_ = false;

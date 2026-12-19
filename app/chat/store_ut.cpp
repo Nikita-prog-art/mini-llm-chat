@@ -101,6 +101,37 @@ STD_TEST_SUITE(ChatStore) {
     STD_INSIST(store.active() == 0);
   }
 
+  STD_TEST(ClearMessagesKeepsConversationIdentityAfterPoolReset) {
+    chat::ChatStore store;
+    chat::Conversation *conversation = store.activeConversation();
+
+    store.addMessage(0, chat::Role::User, StringView(u8"old question"));
+    chat::Message *answer =
+        store.addMessage(0, chat::Role::Assistant, StringView(u8"old answer"));
+    store.appendContent(answer, StringView(u8" grown while streaming"));
+
+    const u64 identity = conversation->identity;
+    const u64 before = conversation->messageRevision;
+
+    store.clearMessages(0);
+
+    // The Conversation object survives because its own pool is separate; only
+    // the message pool is dropped, so the stable id/identity stays valid.
+    STD_INSIST(store.activeConversation() == conversation);
+    STD_INSIST(conversation->identity == identity);
+    STD_INSIST(conversation->messageRevision > before);
+    STD_INSIST(conversation->messages.empty());
+    STD_INSIST(conversation->allMessages.empty());
+    STD_INSIST(StringView(conversation->title) == StringView(u8"New chat"));
+
+    chat::Message *fresh =
+        store.addMessage(0, chat::Role::User, StringView(u8"fresh question"));
+    STD_INSIST(store.activeConversation() == conversation);
+    STD_INSIST(conversation->messages.length() == 1);
+    STD_INSIST(conversation->messages[0] == fresh);
+    STD_INSIST(StringView(fresh->text) == StringView(u8"fresh question"));
+  }
+
   STD_TEST(DeleteChatKeepsStoreUsable) {
     chat::ChatStore store;
 

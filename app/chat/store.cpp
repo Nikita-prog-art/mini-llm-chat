@@ -19,6 +19,15 @@
 
 namespace chat {
 
+// The store keeps only a tiny slot in its root arena; the conversation object
+// and its title live in conversationPool, while messages and their growing text
+// live in messagePool. Dropping either Ref frees that whole lifetime unit.
+struct ChatStore::ChatSlot {
+  stl::ObjPool::Ref conversationPool{};
+  stl::ObjPool::Ref messagePool{};
+  Conversation *conversation = nullptr;
+};
+
 void ArenaText::growTo(u32 needed) {
   if (needed <= capacity_) {
     return;
@@ -139,8 +148,9 @@ bool isU32Number(double value) noexcept {
   return finiteNumber(value) && value >= 0.0 && value < 4294967296.0;
 }
 
-Message *makeMessage(stl::ObjPool *pool, Conversation *conversation, Role role,
+Message *makeMessage(Conversation *conversation, Role role,
                      stl::StringView text) {
+  stl::ObjPool *pool = conversation->pool();
   Message *message = pool->make<Message>();
 
   message->text.bindPool(pool);
@@ -255,7 +265,18 @@ ChatStore::ChatStore(stl::ObjPool *pool)
   ensureChat();
 }
 
-ChatStore::~ChatStore() = default;
+ChatStore::~ChatStore() {
+  // Slots themselves live in the store's root pool (or a shared caller pool),
+  // but the conversation/message pools they own must not outlive the store.
+  for (size_t i = 0; i < chats_.length(); ++i) {
+    releaseSlot(chats_[i]);
+  }
+  for (size_t i = 0; i < spareSlots_.length(); ++i) {
+    releaseSlot(spareSlots_[i]);
+  }
+  chats_.clear();
+  spareSlots_.clear();
+}
 
 stl::StringView ChatStore::model() const noexcept { return model_.view(); }
 
@@ -299,11 +320,15 @@ u32 ChatStore::count() const noexcept {
 }
 
 Conversation *ChatStore::at(u32 index) noexcept {
-  return index < chats_.length() ? chats_[index] : nullptr;
+  return index < chats_.length() && chats_[index] != nullptr
+             ? chats_[index]->conversation
+             : nullptr;
 }
 
 Conversation const *ChatStore::at(u32 index) const noexcept {
-  return index < chats_.length() ? chats_[index] : nullptr;
+  return index < chats_.length() && chats_[index] != nullptr
+             ? chats_[index]->conversation
+             : nullptr;
 }
 
 u32 ChatStore::active() const noexcept { return active_; }
@@ -323,14 +348,45 @@ void ChatStore::selectChat(u32 index) {
   bump();
 }
 
-Conversation *ChatStore::createChatInternal(stl::StringView title) {
-  Conversation *conversation = pool_->make<Conversation>();
-  conversation->title.bindPool(pool_.mutPtr());
+ChatStore::ChatSlot *ChatStore::acquireSlot() {
+  ChatSlot *slot = nullptr;
 
+  if (!spareSlots_.empty()) {
+    slot = spareSlots_.popBack();
+  } else {
+    slot = pool_->make<ChatSlot>();
+  }
+
+  slot->conversationPool = stl::ObjPool::fromMemory();
+  slot->messagePool = stl::ObjPool::fromMemory();
+  slot->conversation = nullptr;
+
+  return slot;
+}
+
+void ChatStore::releaseSlot(ChatSlot *slot) noexcept {
+  if (slot == nullptr) {
+    return;
+  }
+
+  slot->conversation = nullptr;
+  slot->messagePool.reset();
+  slot->conversationPool.reset();
+}
+
+Conversation *ChatStore::createChatInternal(stl::StringView title) {
+  ChatSlot *slot = acquireSlot();
+  Conversation *conversation =
+      slot->conversationPool->make<Conversation>();
+
+  conversation->pool_ = slot->messagePool.mutPtr();
+  conversation->title.bindPool(slot->conversationPool.mutPtr());
   conversation->title = stl::Buffer(title);
   conversation->lastActivity = ++activity_;
+  conversation->identity = ++conversationIdentity_;
+  slot->conversation = conversation;
 
-  chats_.pushBack(conversation);
+  chats_.pushBack(slot);
 
   return conversation;
 }
@@ -354,10 +410,15 @@ void ChatStore::deleteChat(u32 index) {
     --active_;
   }
 
+  ChatSlot *removed = chats_[index];
+
   for (size_t i = index; i + 1 < chats_.length(); ++i) {
     chats_.mut(i) = chats_[i + 1];
   }
   chats_.popBack();
+
+  releaseSlot(removed);
+  spareSlots_.pushBack(removed);
 
   if (!chats_.empty() && active_ >= chats_.length()) {
     active_ = static_cast<u32>(chats_.length() - 1);
@@ -392,8 +453,7 @@ Message *ChatStore::addMessage(u32 chatIndex, Role role, stl::StringView text) {
     return nullptr;
   }
 
-  Message *message =
-      makeMessage(pool_.mutPtr(), conversation, role, text);
+  Message *message = makeMessage(conversation, role, text);
   Message *last = conversation->messages.empty()
                       ? nullptr
                       : conversation->messages.back();
@@ -406,6 +466,7 @@ Message *ChatStore::addMessage(u32 chatIndex, Role role, stl::StringView text) {
   }
   conversation->messages.pushBack(message);
   recomputeSiblingVersions(conversation, message->parent);
+  conversation->messageRevision++;
   conversation->lastActivity = ++activity_;
 
   if (role == Role::User) {
@@ -438,7 +499,12 @@ Message *ChatStore::appendReasoning(Message *message, stl::StringView text) {
 }
 
 void ChatStore::clearMessages(u32 chatIndex) {
-  Conversation *conversation = at(chatIndex);
+  if (chatIndex >= chats_.length() || chats_[chatIndex] == nullptr) {
+    return;
+  }
+
+  ChatSlot *slot = chats_[chatIndex];
+  Conversation *conversation = slot->conversation;
 
   if (conversation == nullptr) {
     return;
@@ -449,9 +515,18 @@ void ChatStore::clearMessages(u32 chatIndex) {
       conversation->allMessages[i]->versionOwner = nullptr;
     }
   }
-  conversation->messages.clear();
-  conversation->allMessages.clear();
+
+  // Release the pointer-vector heap buffers as well, not just their lengths,
+  // then drop the whole message pool (messages and their text/reasoning).
+  stl::Vector<Message *> emptyMessages;
+  stl::Vector<Message *> emptyAll;
+  conversation->messages.xchg(emptyMessages);
+  conversation->allMessages.xchg(emptyAll);
+
+  slot->messagePool = stl::ObjPool::fromMemory();
+  conversation->pool_ = slot->messagePool.mutPtr();
   conversation->selectedRoot = nullptr;
+  conversation->messageRevision++;
   conversation->title = stl::Buffer(u8"New chat");
   bump();
 }
@@ -487,6 +562,7 @@ void ChatStore::removeLastMessage(u32 chatIndex) {
   removeFromAll(conversation, message);
   rebuildPath(conversation);
   recomputeSiblingVersions(conversation, parent);
+  conversation->messageRevision++;
   bump();
 }
 
@@ -516,8 +592,7 @@ bool ChatStore::editMessage(Message *message, stl::StringView text) {
     return false;
   }
 
-  Message *edited =
-      makeMessage(pool_.mutPtr(), conversation, Role::User, trimmed);
+  Message *edited = makeMessage(conversation, Role::User, trimmed);
 
   edited->parent = message->parent;
   if (message->parent != nullptr) {
@@ -528,6 +603,7 @@ bool ChatStore::editMessage(Message *message, stl::StringView text) {
 
   rebuildPath(conversation);
   recomputeSiblingVersions(conversation, edited->parent);
+  conversation->messageRevision++;
   conversation->lastActivity = ++activity_;
   bump();
 
@@ -558,13 +634,13 @@ Message *ChatStore::regenerateReply(Message *message) {
 
   Message *question = conversation->messages[index - 1];
   Message *reply =
-      makeMessage(pool_.mutPtr(), conversation, Role::Assistant,
-                  stl::StringView());
+      makeMessage(conversation, Role::Assistant, stl::StringView());
 
   reply->parent = question;
   question->selectedChild = reply;
   rebuildPath(conversation);
   recomputeSiblingVersions(conversation, question);
+  conversation->messageRevision++;
   conversation->lastActivity = ++activity_;
   bump();
 
@@ -633,6 +709,7 @@ bool ChatStore::selectMessageVersion(Message *message) {
   }
 
   rebuildPath(conversation);
+  conversation->messageRevision++;
   bump();
 
   return true;
@@ -815,7 +892,10 @@ bool ChatStore::load(stl::StringView path) {
   if (chats != nullptr && chats->type() == JsonType::Array &&
       chats->size() > 0) {
     while (!chats_.empty()) {
+      ChatSlot *slot = chats_.back();
       chats_.popBack();
+      releaseSlot(slot);
+      spareSlots_.pushBack(slot);
     }
 
     for (u32 i = 0; i < chats->size(); ++i) {
@@ -888,9 +968,10 @@ bool ChatStore::load(stl::StringView path) {
             continue;
           }
 
-          Message *message = pool_->make<Message>();
-          message->text.bindPool(pool_.mutPtr());
-          message->reasoning.bindPool(pool_.mutPtr());
+          stl::ObjPool *messagePool = conversation->pool();
+          Message *message = messagePool->make<Message>();
+          message->text.bindPool(messagePool);
+          message->reasoning.bindPool(messagePool);
           JsonNode const *role = item->member(stl::StringView(u8"role"));
           JsonNode const *textValue = item->member(stl::StringView(u8"text"));
           JsonNode const *reasoningValue =
@@ -1111,7 +1192,7 @@ void ChatStore::serialize(stl::Buffer &out) const {
   }
 
   for (size_t i = 0; i < chats_.length(); ++i) {
-    Conversation const *conversation = chats_[i];
+    Conversation const *conversation = chats_[i]->conversation;
 
     if (i != 0) {
       appendLiteral(out, ",");
