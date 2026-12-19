@@ -634,15 +634,21 @@ void CopyAnswerButton::paint(cx::DrawList &out) const {
   out.round(cx::Rect{iconX + 1.5f, iconY + 5.5f, 6.0f, 8.0f}, 1.0f, fill);
 }
 
-ModelPill::ModelPill() noexcept = default;
+ModelPill::ModelPill() noexcept {
+  setLabel(cx::StringView());
+}
+
+void ModelPill::setText(stl::StringView text) { setLabel(text); }
+
+stl::StringView ModelPill::Text() const noexcept { return Label(); }
 
 cx::Size ModelPill::measureContent(cx::Constraints constraints) const {
   const cx::TextStyle style{13.0f};
-  const f32 textWidth = cx::bricksTextBackend().measure(Text(), style);
-  // A few pixels of slack: at a fractional display scale the raster em is
-  // rounded separately from the layout em, and the run can come out a hair
-  // wider than the logical measure it was fitted to.
-  const f32 wanted = textWidth + 30.0f;
+  const cx::TextBackend &backend = cx::bricksTextBackend();
+  const f32 textWidth = backend.measure(Label(), style);
+  const f32 chevronWidth =
+      backend.measure(stl::StringView(u8"\xE2\x96\xBE"), cx::TextStyle{10.0f});
+  const f32 wanted = textWidth + chevronWidth + 32.0f;
   const f32 width = constraints.unboundedWidth()
                         ? wanted
                         : (wanted < constraints.maxWidth ? wanted
@@ -653,10 +659,34 @@ cx::Size ModelPill::measureContent(cx::Constraints constraints) const {
 
 void ModelPill::paint(cx::DrawList &out) const {
   const cx::Rect box = bounds();
+  const cx::ViewRoot *owner = root();
+  const bool hovered = owner != nullptr && owner->hovered() == this;
+  const cx::Color fill =
+      hovered ? cx::blend(palette::pillFill, palette::text, 0.08f)
+              : palette::pillFill;
+
+  if (focused() && !Disabled()) {
+    out.round(cx::Rect{box.x - 2.0f, box.y - 2.0f, box.w + 4.0f, box.h + 4.0f},
+              box.h * 0.5f + 2.0f, cx::bricksTheme().focusRing);
+  }
 
   out.round(box, box.h * 0.5f, palette::pillBorder);
-  out.round(box.inset(1.0f), box.h * 0.5f - 1.0f, palette::pillFill);
-  paintLine(out, box, Text(), 13.0f, palette::brandText, 12.0f);
+  out.round(box.inset(1.0f), box.h * 0.5f - 1.0f, fill);
+
+  cx::TextBackend &backend = cx::bricksTextBackend();
+  const cx::TextStyle chevronStyle{10.0f};
+  const stl::StringView chevron(u8"\xE2\x96\xBE");
+  const cx::TextMetrics chevronMetrics = backend.metrics(chevronStyle);
+  const f32 chevronWidth = backend.measure(chevron, chevronStyle);
+  const f32 chevronTop =
+      box.y + (box.h > chevronMetrics.lineHeight
+                   ? (box.h - chevronMetrics.lineHeight) * 0.5f
+                   : 0.0f);
+
+  paintLine(out, box, Label(), 13.0f, palette::brandText, 12.0f);
+  out.text(cx::Point{box.right() - 12.0f - chevronWidth,
+                     chevronTop + chevronMetrics.ascent},
+           chevron, palette::brandText, chevronStyle);
 }
 
 SecondaryButton::SecondaryButton() noexcept = default;
@@ -781,9 +811,7 @@ void ChatRow::arrangeContent(cx::Rect content) {
 
 // ---- Sidebar -------------------------------------------------------------
 
-Sidebar::Sidebar() noexcept : modelsPool_(stl::ObjPool::fromMemory()) {
-  setPadding(0.0f);
-}
+Sidebar::Sidebar() noexcept { setPadding(0.0f); }
 
 Sidebar::~Sidebar() = default;
 
@@ -805,11 +833,6 @@ void Sidebar::build(cx::ViewRoot &root, AppActions *app) {
   historyCaption_->setInset(12.0f);
   setMutedLabel(historyCaption_);
 
-  modelsCaption_ = root.make<CaptionLabel>(12.0f);
-  modelsCaption_->setText(cx::StringView(u8"Models"));
-  modelsCaption_->setInset(12.0f);
-  setMutedLabel(modelsCaption_);
-
   settings_ = root.make<SettingsButton>(app);
 
   addChild(brand);
@@ -819,15 +842,8 @@ void Sidebar::build(cx::ViewRoot &root, AppActions *app) {
 }
 
 void Sidebar::setModels(stl::StringView const *models, size_t count) {
-  modelsPool_ = stl::ObjPool::fromMemory();
-  models_.clear();
-
-  for (size_t i = 0; i < count; ++i) {
-    models_.pushBack(modelsPool_->intern(models[i]));
-  }
-
-  modelsShown_ = count;
-  syncedRevision_ = 0;
+  (void)models;
+  (void)count;
 }
 
 void Sidebar::setStatus(stl::StringView text) {
@@ -843,14 +859,15 @@ ChatRow *Sidebar::chatRow(size_t index) const noexcept {
 }
 
 ModelButton *Sidebar::modelButton(size_t index) const noexcept {
-  return index < modelButtons_.length() ? modelButtons_[index] : nullptr;
+  (void)index;
+  return nullptr;
 }
 
 cx::Button *Sidebar::settingsButton() const noexcept { return settings_; }
 
 void Sidebar::sync() {
   if (app_ == nullptr || root_ == nullptr || list_ == nullptr ||
-      historyCaption_ == nullptr || modelsCaption_ == nullptr) {
+      historyCaption_ == nullptr) {
     return;
   }
 
@@ -913,38 +930,10 @@ void Sidebar::sync() {
     row->bind(*root_, app_, ordered[i]);
   }
 
-  while (modelButtons_.length() > models_.length()) {
-    spareModels_.pushBack(modelButtons_.back());
-    modelButtons_.popBack();
-  }
-
-  for (size_t i = 0; i < models_.length(); ++i) {
-    ModelButton *button = nullptr;
-
-    if (i < modelButtons_.length()) {
-      button = modelButtons_[i];
-    } else if (!spareModels_.empty()) {
-      button = spareModels_.back();
-      spareModels_.popBack();
-      modelButtons_.pushBack(button);
-    } else {
-      button = root_->make<ModelButton>(app_, models_[i]);
-      modelButtons_.pushBack(button);
-    }
-
-    button->setModel(models_[i]);
-  }
-
   list_->addChild(historyCaption_);
 
   for (size_t i = 0; i < rows_.length(); ++i) {
     list_->addChild(rows_[i]);
-  }
-
-  list_->addChild(modelsCaption_);
-
-  for (size_t i = 0; i < modelButtons_.length(); ++i) {
-    list_->addChild(modelButtons_[i]);
   }
 
   invalidate();
@@ -2140,6 +2129,34 @@ stl::StringView contextMenuItemLabel(u32 index, bool inputTarget) noexcept {
 }
 } // namespace
 
+namespace {
+u32 effortOptionCount(AppActions *app) {
+  if (app != nullptr) {
+    const u32 count = app->reasoningEffortCount();
+
+    if (count > 0) {
+      return count;
+    }
+  }
+  return 3;
+}
+
+stl::StringView effortOptionAt(AppActions *app, u32 index) {
+  if (app != nullptr && index < app->reasoningEffortCount()) {
+    return app->reasoningEffortAt(index);
+  }
+
+  switch (index) {
+  case 0:
+    return stl::StringView(u8"low");
+  case 1:
+    return stl::StringView(u8"medium");
+  default:
+    return stl::StringView(u8"high");
+  }
+}
+} // namespace
+
 ContextMenu::ContextMenu() noexcept = default;
 
 ContextMenu::~ContextMenu() = default;
@@ -2154,6 +2171,7 @@ void ContextMenu::openTranscript(cx::Point anchor, MessageList *list) {
   target_ = Target::Transcript;
   anchor_ = anchor;
   hover_ = -1;
+  scrollTop_ = 0;
   open_ = true;
   setCanFocus(true);
   invalidate();
@@ -2167,6 +2185,7 @@ void ContextMenu::openInput(cx::Point anchor, cx::TextArea *input) {
   target_ = Target::Input;
   anchor_ = anchor;
   hover_ = -1;
+  scrollTop_ = 0;
   open_ = true;
   setCanFocus(true);
   cx::clipboard().refresh();
@@ -2182,8 +2201,57 @@ void ContextMenu::openRow(cx::Point anchor, AppActions *app,
   target_ = Target::Row;
   anchor_ = anchor;
   hover_ = -1;
+  scrollTop_ = 0;
   open_ = true;
   setCanFocus(true);
+  invalidate();
+}
+
+void ContextMenu::openModel(cx::Point anchor, AppActions *app) {
+  list_ = nullptr;
+  input_ = nullptr;
+  app_ = app;
+  conversation_ = nullptr;
+  target_ = Target::Model;
+  anchor_ = anchor;
+  hover_ = -1;
+  scrollTop_ = 0;
+  open_ = true;
+  setCanFocus(true);
+
+  const u32 count = itemCount();
+
+  for (u32 i = 0; i < count; ++i) {
+    if (itemSelected(i)) {
+      hover_ = static_cast<int>(i);
+      break;
+    }
+  }
+  ensureVisible(hover_);
+  invalidate();
+}
+
+void ContextMenu::openEffort(cx::Point anchor, AppActions *app) {
+  list_ = nullptr;
+  input_ = nullptr;
+  app_ = app;
+  conversation_ = nullptr;
+  target_ = Target::Effort;
+  anchor_ = anchor;
+  hover_ = -1;
+  scrollTop_ = 0;
+  open_ = true;
+  setCanFocus(true);
+
+  const u32 count = itemCount();
+
+  for (u32 i = 0; i < count; ++i) {
+    if (itemSelected(i)) {
+      hover_ = static_cast<int>(i);
+      break;
+    }
+  }
+  ensureVisible(hover_);
   invalidate();
 }
 
@@ -2215,6 +2283,12 @@ u32 ContextMenu::itemCount() const noexcept {
     return 4u;
   case Target::Row:
     return 1u;
+  case Target::Model: {
+    const u32 count = app_ != nullptr ? app_->modelCount() : 0u;
+    return count > 0 ? count : 1u;
+  }
+  case Target::Effort:
+    return 1u + effortOptionCount(app_);
   default:
     return 3u;
   }
@@ -2225,16 +2299,97 @@ stl::StringView ContextMenu::itemLabel(u32 index) const noexcept {
     return index == 0 ? stl::StringView(u8"Delete chat")
                       : stl::StringView();
   }
+  if (target_ == Target::Model) {
+    if (app_ != nullptr && app_->modelCount() > 0) {
+      return app_->modelAt(index);
+    }
+    return app_ != nullptr ? app_->store().model() : stl::StringView();
+  }
+  if (target_ == Target::Effort) {
+    return index == 0 ? stl::StringView(u8"Default")
+                      : effortOptionAt(app_, index - 1u);
+  }
   return contextMenuItemLabel(index, target_ == Target::Input);
+}
+
+u32 ContextMenu::visibleCount() const noexcept {
+  const u32 count = itemCount();
+
+  if (target_ != Target::Model && target_ != Target::Effort) {
+    return count;
+  }
+
+  const cx::Rect full = bounds();
+  u32 limit = 10u;
+
+  if (full.h > 60.0f) {
+    const f32 room = full.h - 40.0f - 2.0f * contextMenuPadding;
+    const u32 fit = room > 0.0f
+                        ? static_cast<u32>(room / contextMenuItemHeight)
+                        : 1u;
+
+    if (fit > 0u && fit < limit) {
+      limit = fit;
+    }
+  }
+
+  return count < limit ? count : limit;
+}
+
+bool ContextMenu::itemSelected(u32 index) const noexcept {
+  if (app_ == nullptr) {
+    return false;
+  }
+  if (target_ == Target::Model) {
+    return itemLabel(index) == app_->store().model();
+  }
+  if (target_ == Target::Effort) {
+    const stl::StringView current = app_->store().reasoningEffort();
+
+    if (index == 0) {
+      return current.empty();
+    }
+    return itemLabel(index) == current;
+  }
+  return false;
+}
+
+void ContextMenu::ensureVisible(int index) noexcept {
+  if (index < 0 ||
+      (target_ != Target::Model && target_ != Target::Effort)) {
+    return;
+  }
+
+  const u32 visible = visibleCount();
+
+  if (visible == 0u) {
+    return;
+  }
+
+  const u32 item = static_cast<u32>(index);
+
+  if (item < scrollTop_) {
+    scrollTop_ = item;
+  } else if (item >= scrollTop_ + visible) {
+    scrollTop_ = item + 1u - visible;
+  }
+
+  const u32 count = itemCount();
+  const u32 maxScroll = count > visible ? count - visible : 0u;
+
+  if (scrollTop_ > maxScroll) {
+    scrollTop_ = maxScroll;
+  }
 }
 
 cx::Rect ContextMenu::box() const {
   const cx::Rect full = bounds();
-  const f32 w = contextMenuWidth;
+  const bool picker = target_ == Target::Model || target_ == Target::Effort;
+  const f32 w = picker ? 260.0f : contextMenuWidth;
   const f32 h = 2.0f * contextMenuPadding +
-                static_cast<f32>(itemCount()) * contextMenuItemHeight;
+                static_cast<f32>(visibleCount()) * contextMenuItemHeight;
   f32 x = anchor_.x;
-  f32 y = anchor_.y;
+  f32 y = picker ? anchor_.y - h : anchor_.y;
 
   if (x + w > full.x + full.w) {
     x = full.x + full.w - w;
@@ -2258,10 +2413,17 @@ cx::Rect ContextMenu::itemBounds(u32 index) const {
   }
 
   const cx::Rect b = box();
+  const u32 visible = visibleCount();
+
+  if (index < scrollTop_ || index >= scrollTop_ + visible) {
+    return cx::Rect{};
+  }
+
+  const u32 row = index - scrollTop_;
 
   return cx::Rect{b.x + contextMenuPadding,
                   b.y + contextMenuPadding +
-                      static_cast<f32>(index) * contextMenuItemHeight,
+                      static_cast<f32>(row) * contextMenuItemHeight,
                   b.w - 2.0f * contextMenuPadding, contextMenuItemHeight};
 }
 
@@ -2279,13 +2441,25 @@ int ContextMenu::itemAt(cx::Point point) const {
     return -1;
   }
 
-  const u32 index = static_cast<u32>((point.y - (b.y + contextMenuPadding)) /
-                                     contextMenuItemHeight);
+  const u32 row = static_cast<u32>((point.y - (b.y + contextMenuPadding)) /
+                                   contextMenuItemHeight);
+  const u32 index = scrollTop_ + row;
 
-  return index < itemCount() ? static_cast<int>(index) : -1;
+  return row < visibleCount() && index < itemCount()
+             ? static_cast<int>(index)
+             : -1;
 }
 
 bool ContextMenu::itemEnabled(u32 index) const {
+  if (target_ == Target::Model) {
+    return index < itemCount() &&
+           (app_ == nullptr || app_->modelCount() == 0u ||
+            index < app_->modelCount());
+  }
+  if (target_ == Target::Effort) {
+    return index < itemCount();
+  }
+
   if (target_ == Target::Row) {
     return index == 0 && app_ != nullptr && conversation_ != nullptr;
   }
@@ -2313,6 +2487,25 @@ bool ContextMenu::itemEnabled(u32 index) const {
 
 void ContextMenu::activate(u32 index) {
   if (index >= itemCount() || !itemEnabled(index)) {
+    return;
+  }
+
+  if (target_ == Target::Model || target_ == Target::Effort) {
+    stl::Buffer chosen;
+
+    if (!(target_ == Target::Effort && index == 0)) {
+      chosen = stl::Buffer(itemLabel(index));
+    }
+
+    close();
+    if (app_ == nullptr) {
+      return;
+    }
+    if (target_ == Target::Model) {
+      app_->selectModel(stl::StringView(chosen));
+    } else {
+      app_->selectReasoningEffort(stl::StringView(chosen));
+    }
     return;
   }
 
@@ -2397,6 +2590,26 @@ bool ContextMenu::onEvent(cx::Event const &event) {
   }
 
   switch (event.type) {
+  case cx::EventType::Wheel:
+    if (target_ == Target::Model || target_ == Target::Effort) {
+      const int step = event.wheel.y > 0.0f ? -1 : 1;
+      const u32 visible = visibleCount();
+      const u32 count = itemCount();
+      const u32 maxScroll = count > visible ? count - visible : 0u;
+      const int next = static_cast<int>(scrollTop_) + step;
+      const u32 clamped = next < 0
+                              ? 0u
+                              : (static_cast<u32>(next) > maxScroll
+                                     ? maxScroll
+                                     : static_cast<u32>(next));
+
+      if (clamped != scrollTop_) {
+        scrollTop_ = clamped;
+        invalidate();
+      }
+      return true;
+    }
+    return false;
   case cx::EventType::MouseDown:
     if (event.button == cx::MouseButton::Left) {
       const int item = itemAt(event.pos);
@@ -2432,6 +2645,29 @@ bool ContextMenu::onEvent(cx::Event const &event) {
   }
 }
 
+bool ContextMenu::onWheel(cx::Event const &event) {
+  if (!open_ || (target_ != Target::Model && target_ != Target::Effort)) {
+    return false;
+  }
+
+  const int step = event.wheel.y > 0.0f ? -1 : 1;
+  const u32 visible = visibleCount();
+  const u32 count = itemCount();
+  const u32 maxScroll = count > visible ? count - visible : 0u;
+  const int next = static_cast<int>(scrollTop_) + step;
+  const u32 clamped =
+      next < 0 ? 0u
+               : (static_cast<u32>(next) > maxScroll
+                      ? maxScroll
+                      : static_cast<u32>(next));
+
+  if (clamped != scrollTop_) {
+    scrollTop_ = clamped;
+    invalidate();
+  }
+  return true;
+}
+
 bool ContextMenu::onKeyDown(cx::Event const &event) {
   if (!open_) {
     return false;
@@ -2444,11 +2680,14 @@ bool ContextMenu::onKeyDown(cx::Event const &event) {
     close();
     return true;
   }
-  if (target_ != Target::Row && ctrl && event.key == cx::Key::C) {
+  const bool textMenu =
+      target_ == Target::Transcript || target_ == Target::Input;
+
+  if (textMenu && ctrl && event.key == cx::Key::C) {
     activate(1);
     return true;
   }
-  if (target_ != Target::Row && ctrl && event.key == cx::Key::A) {
+  if (textMenu && ctrl && event.key == cx::Key::A) {
     activate(target_ == Target::Input ? 3u : 1u);
     return true;
   }
@@ -2481,6 +2720,7 @@ bool ContextMenu::onKeyDown(cx::Event const &event) {
       if (itemEnabled(static_cast<u32>(item))) {
         if (item != hover_) {
           hover_ = item;
+          ensureVisible(hover_);
           invalidate();
         }
         break;
@@ -2499,13 +2739,16 @@ void ContextMenu::paint(cx::DrawList &out) const {
   const cx::Rect b = box();
   const cx::TextStyle style = cx::bricksTheme().textStyle;
   const cx::TextMetrics metrics = cx::bricksTextBackend().metrics(style);
-  const u32 count = itemCount();
+  const u32 visible = visibleCount();
+  const bool picker = target_ == Target::Model || target_ == Target::Effort;
 
   out.round(cx::Rect{b.x - 1.0f, b.y - 1.0f, b.w + 2.0f, b.h + 2.0f},
             11.0f, palette::ruleLine);
   out.round(b, 10.0f, palette::elevated);
+  out.clip(cx::Rect{b.x + 1.0f, b.y + 1.0f, b.w - 2.0f, b.h - 2.0f});
 
-  for (u32 i = 0; i < count; ++i) {
+  for (u32 k = 0; k < visible; ++k) {
+    const u32 i = scrollTop_ + k;
     const cx::Rect item = itemBounds(i);
     const bool enabled = itemEnabled(i);
 
@@ -2515,10 +2758,22 @@ void ContextMenu::paint(cx::DrawList &out) const {
 
     const f32 baseline =
         item.y + (item.h - metrics.lineHeight) * 0.5f + metrics.ascent;
+    const stl::StringView label = itemLabel(i);
 
-    out.text(cx::Point{item.x + 10.0f, baseline}, itemLabel(i),
+    out.text(cx::Point{item.x + 10.0f, baseline}, label,
              enabled ? palette::text : palette::caption, style);
+
+    if (picker && itemSelected(i)) {
+      const cx::TextStyle checkStyle{13.0f};
+      const stl::StringView check(u8"\xE2\x9C\x93");
+      const f32 checkWidth =
+          cx::bricksTextBackend().measure(check, checkStyle);
+
+      out.text(cx::Point{item.right() - 10.0f - checkWidth, baseline}, check,
+               palette::brandText, checkStyle);
+    }
   }
+  out.unclip();
 }
 
 // ---- SettingsPane --------------------------------------------------------
@@ -2682,6 +2937,10 @@ void MainPane::build(cx::ViewRoot &root, AppActions *app) {
   title_ = title;
 
   model_ = root.make<ModelPill>();
+  model_->setClick(cx::actionOf(this, &MainPane::openModelPicker));
+
+  reasoning_ = root.make<ReasoningPill>();
+  reasoning_->setClick(cx::actionOf(this, &MainPane::openEffortPicker));
 
   auto *status = root.make<CaptionLabel>(12.0f);
 
@@ -2708,6 +2967,7 @@ void MainPane::build(cx::ViewRoot &root, AppActions *app) {
 
   addChild(title_);
   addChild(model_);
+  addChild(reasoning_);
   addChild(status_);
   addChild(messages_);
   addChild(input_);
@@ -2719,6 +2979,12 @@ MessageList *MainPane::messages() const noexcept { return messages_; }
 cx::TextArea *MainPane::input() const noexcept { return input_; }
 
 cx::Button *MainPane::sendButton() const noexcept { return send_; }
+
+cx::Button *MainPane::modelPill() const noexcept { return model_; }
+
+cx::Button *MainPane::reasoningPill() const noexcept { return reasoning_; }
+
+cx::Button *MainPane::effortPill() const noexcept { return reasoning_; }
 
 SettingsPane *MainPane::settings() const noexcept { return settings_; }
 
@@ -2748,6 +3014,46 @@ void MainPane::focusInput() {
   }
 }
 
+void MainPane::openModelPicker() {
+  if (app_ == nullptr || model_ == nullptr) {
+    return;
+  }
+
+  const cx::Rect box = model_->windowBounds();
+  const cx::Point anchor{box.x, box.y - 6.0f};
+
+  app_->openModelMenu(anchor);
+  // A controller that does not implement the picker hook (older test doubles)
+  // still gets the menu when the root is a ChatRoot.
+  if (root_ != nullptr) {
+    auto *chatRoot = dynamic_cast<ChatRoot *>(root_->root());
+
+    if (chatRoot != nullptr && chatRoot->contextMenu() != nullptr &&
+        !chatRoot->contextMenu()->isOpen()) {
+      chatRoot->openModelMenu(anchor);
+    }
+  }
+}
+
+void MainPane::openEffortPicker() {
+  if (app_ == nullptr || reasoning_ == nullptr) {
+    return;
+  }
+
+  const cx::Rect box = reasoning_->windowBounds();
+  const cx::Point anchor{box.x, box.y - 6.0f};
+
+  app_->openEffortMenu(anchor);
+  if (root_ != nullptr) {
+    auto *chatRoot = dynamic_cast<ChatRoot *>(root_->root());
+
+    if (chatRoot != nullptr && chatRoot->contextMenu() != nullptr &&
+        !chatRoot->contextMenu()->isOpen()) {
+      chatRoot->openEffortMenu(anchor);
+    }
+  }
+}
+
 void MainPane::applyHeaderText() {
   // Fit each value once per text/width change into a persistent buffer owned
   // by this pane. Labels hold a StringView, so a per-frame intern() would grow
@@ -2764,7 +3070,7 @@ void MainPane::applyHeaderText() {
     title_->setText(stl::StringView(titleShown_));
   }
   if (model_ != nullptr) {
-    const f32 width = modelWidth_ - 30.0f;
+    const f32 width = modelWidth_ > 60.0f ? modelWidth_ - 44.0f : 16.0f;
 
     if (modelDirty_ || modelFittedWidth_ != width) {
       model_->setText(stl::StringView());
@@ -2773,6 +3079,17 @@ void MainPane::applyHeaderText() {
       modelFittedWidth_ = width;
     }
     model_->setText(stl::StringView(modelShown_));
+  }
+  if (reasoning_ != nullptr) {
+    const f32 width = effortWidth_ > 60.0f ? effortWidth_ - 44.0f : 16.0f;
+
+    if (effortDirty_ || effortFittedWidth_ != width) {
+      reasoning_->setText(stl::StringView());
+      fitText(effortShown_, stl::StringView(effortText_), 13.0f, width);
+      effortDirty_ = false;
+      effortFittedWidth_ = width;
+    }
+    reasoning_->setText(stl::StringView(effortShown_));
   }
   if (status_ != nullptr) {
     if (statusDirty_ || statusFittedWidth_ != statusWidth_) {
@@ -2820,8 +3137,17 @@ void MainPane::sync(chat::ChatStore &store, bool settingsVisible) {
       stl::Buffer(conversation != nullptr ? stl::StringView(conversation->title)
                                           : stl::StringView(u8"mini-llm-chat"));
   modelText_ = stl::Buffer(store.model());
+  effortText_.reset();
+  effortText_.append(u8"Reasoning: ", 11);
+  if (store.reasoningEffort().empty()) {
+    effortText_.append(u8"default", 7);
+  } else {
+    effortText_.append(store.reasoningEffort().data(),
+                       store.reasoningEffort().length());
+  }
   titleDirty_ = true;
   modelDirty_ = true;
+  effortDirty_ = true;
   applyHeaderText();
 
   if (settingsVisible != settingsVisible_) {
@@ -2913,22 +3239,50 @@ void MainPane::arrangeContent(cx::Rect content) {
   composerRow_ = cx::Rect{composerX, composerY + inputHeight + 6.0f,
                           composerWidth, rowHeight};
 
-  modelWidth_ = composerWidth * 0.55f;
+  const f32 sendX = composerX + composerWidth - 12.0f - sendButtonSize;
+  const f32 pillsLeft = composerX + 12.0f;
+  const f32 pillsRight = sendX - 8.0f;
+  const f32 pillsAvailable = pillsRight - pillsLeft > 80.0f
+                                 ? pillsRight - pillsLeft
+                                 : 80.0f;
+  const f32 modelMax = pillsAvailable * 0.62f;
+  const f32 effortMax = pillsAvailable - modelMax - 8.0f;
+
+  modelWidth_ = modelMax > 40.0f ? modelMax : 40.0f;
+  effortWidth_ = effortMax > 40.0f ? effortMax : 40.0f;
   statusWidth_ = composerWidth;
   applyHeaderText();
+
+  f32 modelPillWidth = 0.0f;
 
   if (model_ != nullptr) {
     const f32 pillWidth =
         model_->measure(cx::Constraints{modelWidth_, rowHeight}).w;
-    const f32 clamped = pillWidth > 24.0f ? pillWidth : 24.0f;
+    modelPillWidth = pillWidth > 24.0f ? pillWidth : 24.0f;
+    if (modelPillWidth > modelWidth_) {
+      modelPillWidth = modelWidth_;
+    }
 
-    model_->arrange(
-        cx::Rect{composerX + 12.0f, composerRow_.y, clamped, rowHeight});
+    model_->arrange(cx::Rect{pillsLeft, composerRow_.y, modelPillWidth,
+                             rowHeight});
+  }
+
+  if (reasoning_ != nullptr) {
+    const f32 effortX = pillsLeft + modelPillWidth + 8.0f;
+    const f32 effortRoom = pillsRight - effortX;
+    const f32 effortLimit = effortRoom > 24.0f ? effortRoom : 24.0f;
+    const f32 wanted =
+        reasoning_->measure(cx::Constraints{effortLimit, rowHeight}).w;
+    const f32 effortPillWidth =
+        wanted > 24.0f ? (wanted < effortLimit ? wanted : effortLimit) : 24.0f;
+
+    reasoning_->arrange(cx::Rect{effortX, composerRow_.y, effortPillWidth,
+                                 rowHeight});
   }
 
   if (send_ != nullptr) {
-    send_->arrange(cx::Rect{composerX + composerWidth - 12.0f - sendButtonSize,
-                            composerRow_.y, sendButtonSize, sendButtonSize});
+    send_->arrange(cx::Rect{sendX, composerRow_.y, sendButtonSize,
+                            sendButtonSize});
   }
 
   if (status_ != nullptr) {
@@ -3022,6 +3376,24 @@ void ChatRoot::openChatMenu(chat::Conversation *conversation,
   }
 
   menu_->openRow(anchor, app_, conversation);
+  menu_->focus();
+}
+
+void ChatRoot::openModelMenu(cx::Point anchor) {
+  if (menu_ == nullptr || app_ == nullptr) {
+    return;
+  }
+
+  menu_->openModel(anchor, app_);
+  menu_->focus();
+}
+
+void ChatRoot::openEffortMenu(cx::Point anchor) {
+  if (menu_ == nullptr || app_ == nullptr) {
+    return;
+  }
+
+  menu_->openEffort(anchor, app_);
   menu_->focus();
 }
 

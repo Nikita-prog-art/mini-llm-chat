@@ -109,6 +109,10 @@ public:
   stl::StringView model() const noexcept;
   void setModel(stl::StringView model);
 
+  // Empty means "model default": no reasoning_effort field is sent.
+  stl::StringView reasoningEffort() const noexcept;
+  void setReasoningEffort(stl::StringView effort);
+
   stl::StringView systemPrompt() const noexcept;
   void setSystemPrompt(stl::StringView text);
 
@@ -186,6 +190,7 @@ private:
   stl::ObjPool::Ref pool_;
   stl::Vector<Conversation *> chats_{};
   stl::Buffer model_{};
+  stl::Buffer reasoningEffort_{};
   stl::Buffer systemPrompt_{};
   u32 active_ = 0;
   u64 revision_ = 1;

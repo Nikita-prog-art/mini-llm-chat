@@ -40,7 +40,7 @@ namespace chat {
         // one: it is not scoped to a frame any more.
         void bind(ChatSink& sink) noexcept;
 
-        bool start(stl::StringView baseUrl, stl::StringView model, stl::StringView systemPrompt, WireMessage const* messages, size_t count, stl::Buffer& error);
+        bool start(stl::StringView baseUrl, stl::StringView model, stl::StringView systemPrompt, WireMessage const* messages, size_t count, stl::Buffer& error, stl::StringView reasoningEffort = stl::StringView{});
 
         bool active() const noexcept;
         void cancel() noexcept;

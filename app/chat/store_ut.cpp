@@ -190,6 +190,7 @@ STD_TEST_SUITE(ChatStore) {
     chat::ChatStore store;
 
     store.setModel(StringView(u8"deepseek-v4-pro"));
+    store.setReasoningEffort(StringView(u8"high"));
     store.setSystemPrompt(StringView(u8"be terse\nplease"));
     store.addMessage(0, chat::Role::User,
                      StringView(u8"hi \"quoted\" \\ backslash"));
@@ -207,6 +208,7 @@ STD_TEST_SUITE(ChatStore) {
 
     STD_INSIST(loaded.load(path));
     STD_INSIST(StringView(loaded.model()) == StringView(u8"deepseek-v4-pro"));
+    STD_INSIST(StringView(loaded.reasoningEffort()) == StringView(u8"high"));
     STD_INSIST(StringView(loaded.systemPrompt()) ==
                StringView(u8"be terse\nplease"));
     STD_INSIST(loaded.count() == 2);

@@ -93,6 +93,25 @@ struct AppActions {
                             cx::Point anchor) = 0;
   virtual void selectModel(stl::StringView model) = 0;
 
+  // The composer's model and reasoning-effort pickers. Implementations that
+  // do not offer a picker keep the defaults; the tree still paints both pills.
+  virtual void selectReasoningEffort(stl::StringView effort) { (void)effort; }
+  virtual stl::StringView reasoningEffort() const noexcept {
+    return stl::StringView();
+  }
+  virtual void openModelMenu(cx::Point anchor) { (void)anchor; }
+  virtual void openEffortMenu(cx::Point anchor) { (void)anchor; }
+  virtual u32 modelCount() const noexcept { return 0; }
+  virtual stl::StringView modelAt(u32 index) const noexcept {
+    (void)index;
+    return stl::StringView();
+  }
+  virtual u32 reasoningEffortCount() const noexcept { return 0; }
+  virtual stl::StringView reasoningEffortAt(u32 index) const noexcept {
+    (void)index;
+    return stl::StringView();
+  }
+
   virtual void toggleSettings() = 0;
   virtual void clearChat() = 0;
 
@@ -244,14 +263,21 @@ private:
   u64 copiedUntilUs_ = 0;
 };
 
-// The model chip inside the composer, styled like the demo's DeepThink pill.
-class ModelPill : public cx::Label {
+// A picker chip in the composer: the active model or the reasoning effort.
+// It is a Button so clicking opens the corresponding menu; `setText` keeps
+// the same persistent-buffer lifetime rule as the composer's label fitting.
+class ModelPill : public cx::Button {
 public:
   ModelPill() noexcept;
+
+  void setText(stl::StringView text);
+  stl::StringView Text() const noexcept;
 
   cx::Size measureContent(cx::Constraints constraints) const override;
   void paint(cx::DrawList &out) const override;
 };
+
+using ReasoningPill = ModelPill;
 
 // A quiet action: the surface tone and a hairline border instead of the blue
 // primary fill, for Back and Clear chat next to the primary Save.
@@ -302,8 +328,9 @@ private:
 };
 
 // The vertical sidebar: the blue brand line, the "New chat" pill, the
-// scrollable conversation list with its "Models" section, and the settings
-// entry pinned to the bottom. The list rebuilds on a structural change.
+// scrollable conversation list, and the settings entry pinned to the bottom.
+// The list rebuilds on a structural change. Model selection now lives in the
+// composer, so the old "Models" section is gone.
 class Sidebar : public cx::View {
 public:
   Sidebar() noexcept;
@@ -311,10 +338,11 @@ public:
 
   void build(cx::ViewRoot &root, AppActions *app);
 
-  // Rebuilds the list from the store and the current model list.
+  // Rebuilds the conversation list from the store.
   void sync();
 
-  // Replaces the model list shown under "Models".
+  // Legacy no-op kept for callers from before the composer picker; the
+  // sidebar no longer owns a model list.
   void setModels(stl::StringView const *models, size_t count);
 
   void setStatus(stl::StringView text);
@@ -336,15 +364,9 @@ private:
   cx::Scroll *list_ = nullptr;
   cx::Button *newChat_ = nullptr;
   cx::Button *settings_ = nullptr;
-  stl::ObjPool::Ref modelsPool_;
-  stl::Vector<stl::StringView> models_{};
   stl::Vector<ChatRow *> rows_{};
-  stl::Vector<ModelButton *> modelButtons_{};
   stl::Vector<ChatRow *> spareRows_{};
-  stl::Vector<ModelButton *> spareModels_{};
   CaptionLabel *historyCaption_ = nullptr;
-  CaptionLabel *modelsCaption_ = nullptr;
-  size_t modelsShown_ = 0;
   stl::Buffer status_{};
   u64 syncedRevision_ = 0;
 };
@@ -533,6 +555,8 @@ public:
   void openInput(cx::Point anchor, cx::TextArea *input);
   void openRow(cx::Point anchor, AppActions *app,
                chat::Conversation *conversation);
+  void openModel(cx::Point anchor, AppActions *app);
+  void openEffort(cx::Point anchor, AppActions *app);
   void close();
   bool isOpen() const noexcept;
 
@@ -541,16 +565,20 @@ public:
   cx::View *hitTest(cx::Point point) override;
   cx::Cursor cursor() const override;
   bool onEvent(cx::Event const &event) override;
+  bool onWheel(cx::Event const &event) override;
   bool onKeyDown(cx::Event const &event) override;
 
 protected:
   void paint(cx::DrawList &out) const override;
 
 private:
-  enum class Target : u8 { Transcript, Input, Row };
+  enum class Target : u8 { Transcript, Input, Row, Model, Effort };
 
   u32 itemCount() const noexcept;
   stl::StringView itemLabel(u32 index) const noexcept;
+  u32 visibleCount() const noexcept;
+  bool itemSelected(u32 index) const noexcept;
+  void ensureVisible(int index) noexcept;
   cx::Rect box() const;
   int itemAt(cx::Point point) const;
   bool itemEnabled(u32 index) const;
@@ -563,6 +591,7 @@ private:
   Target target_ = Target::Transcript;
   cx::Point anchor_{};
   int hover_ = -1;
+  u32 scrollTop_ = 0;
   bool open_ = false;
 };
 
@@ -612,6 +641,9 @@ public:
   MessageList *messages() const noexcept;
   cx::TextArea *input() const noexcept;
   cx::Button *sendButton() const noexcept;
+  cx::Button *modelPill() const noexcept;
+  cx::Button *reasoningPill() const noexcept;
+  cx::Button *effortPill() const noexcept;
   SettingsPane *settings() const noexcept;
   bool settingsVisible() const noexcept;
 
@@ -632,27 +664,35 @@ protected:
 private:
   void submit();
   void applyHeaderText();
+  void openModelPicker();
+  void openEffortPicker();
 
   AppActions *app_ = nullptr;
   cx::ViewRoot *root_ = nullptr;
 
   cx::Label *title_ = nullptr;
-  cx::Label *model_ = nullptr;
+  ModelPill *model_ = nullptr;
+  ModelPill *reasoning_ = nullptr;
   cx::Label *status_ = nullptr;
   stl::Buffer titleText_{};
   stl::Buffer modelText_{};
+  stl::Buffer effortText_{};
   stl::Buffer statusText_{};
   stl::Buffer titleShown_{};
   stl::Buffer modelShown_{};
+  stl::Buffer effortShown_{};
   stl::Buffer statusShown_{};
   bool titleDirty_ = true;
   bool modelDirty_ = true;
+  bool effortDirty_ = true;
   bool statusDirty_ = true;
   cx::f32 titleFittedWidth_ = -1.0f;
   cx::f32 modelFittedWidth_ = -1.0f;
+  cx::f32 effortFittedWidth_ = -1.0f;
   cx::f32 statusFittedWidth_ = -1.0f;
   cx::f32 titleWidth_ = 0.0f;
   cx::f32 modelWidth_ = 0.0f;
+  cx::f32 effortWidth_ = 0.0f;
   cx::f32 statusWidth_ = 0.0f;
 
   MessageList *messages_ = nullptr;
@@ -683,6 +723,9 @@ public:
 
   // Opens the "..." menu for a sidebar conversation at a window-space anchor.
   void openChatMenu(chat::Conversation *conversation, cx::Point anchor);
+  // Opens the composer pickers above their pill; anchor.y is the menu bottom.
+  void openModelMenu(cx::Point anchor);
+  void openEffortMenu(cx::Point anchor);
 
   void paint(cx::DrawList &out) const override;
   bool onEvent(cx::Event const &event) override;

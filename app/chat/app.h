@@ -67,6 +67,14 @@ public:
   void openChatMenu(chat::Conversation *conversation,
                     cx::Point anchor) override;
   void selectModel(stl::StringView model) override;
+  void selectReasoningEffort(stl::StringView effort) override;
+  stl::StringView reasoningEffort() const noexcept override;
+  void openModelMenu(cx::Point anchor) override;
+  void openEffortMenu(cx::Point anchor) override;
+  u32 modelCount() const noexcept override;
+  stl::StringView modelAt(u32 index) const noexcept override;
+  u32 reasoningEffortCount() const noexcept override;
+  stl::StringView reasoningEffortAt(u32 index) const noexcept override;
 
   void toggleSettings() override;
   void clearChat() override;
@@ -94,6 +102,7 @@ private:
 
   void startModels();
   void parseModels(stl::StringView json);
+  u32 effortsForModel(stl::StringView model, u32 &first) const noexcept;
   void finishStreaming(stl::StringView status, bool error);
   void setStatus(stl::StringView text, bool error);
   void forceSync();
@@ -114,7 +123,14 @@ private:
 
   chat::ChatClient chatClient_;
   chat::ModelsClient modelsClient_;
-  stl::Vector<stl::StringView> models_{};
+  struct ModelOption {
+    stl::StringView id{};
+    u32 effortFirst = 0;
+    u32 effortCount = 0;
+  };
+
+  stl::Vector<ModelOption> models_{};
+  stl::Vector<stl::StringView> efforts_{};
 
   chat::Message *streamingMessage_ = nullptr;
   stl::Buffer statusText_{};

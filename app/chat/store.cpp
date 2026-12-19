@@ -186,6 +186,19 @@ void ChatStore::setModel(stl::StringView model) {
   bump();
 }
 
+stl::StringView ChatStore::reasoningEffort() const noexcept {
+  return stl::StringView(reasoningEffort_);
+}
+
+void ChatStore::setReasoningEffort(stl::StringView effort) {
+  if (stl::StringView(reasoningEffort_) == effort) {
+    return;
+  }
+
+  reasoningEffort_ = stl::Buffer(effort);
+  bump();
+}
+
 stl::StringView ChatStore::systemPrompt() const noexcept {
   return stl::StringView(systemPrompt_);
 }
@@ -506,6 +519,12 @@ bool ChatStore::load(stl::StringView path) {
     model_ = stl::Buffer(value->string());
   }
 
+  if (JsonNode const *value =
+          root->member(stl::StringView(u8"reasoning_effort"));
+      value != nullptr && value->type() == JsonType::String) {
+    reasoningEffort_ = stl::Buffer(value->string());
+  }
+
   if (JsonNode const *value = root->member(stl::StringView(u8"system_prompt"));
       value != nullptr && value->type() == JsonType::String) {
     systemPrompt_ = stl::Buffer(value->string());
@@ -611,6 +630,8 @@ void ChatStore::serialize(stl::Buffer &out) const {
 
   appendLiteral(out, "{\"version\":1,\"model\":");
   jsonAppendString(out, stl::StringView(model_));
+  appendLiteral(out, ",\"reasoning_effort\":");
+  jsonAppendString(out, stl::StringView(reasoningEffort_));
   appendLiteral(out, ",\"system_prompt\":");
   jsonAppendString(out, stl::StringView(systemPrompt_));
 

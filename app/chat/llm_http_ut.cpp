@@ -206,6 +206,7 @@ namespace {
         bool hangBeforeResponse;
         bool holdAfterResponse;
         bool peerClosed = false;
+        Buffer request;
 
         ServerRun(int fd, StringView bytes, size_t pieceSize,
                   bool hang = false, bool hold = false)
@@ -233,8 +234,11 @@ namespace {
         }
 
         void readRequest(int fd, u64 deadline) {
-            Buffer request;
+            request.reset();
             u8 tmp[1024];
+            bool headersDone = false;
+            size_t headerEnd = 0;
+            size_t contentLength = 0;
 
             while (monotonicNowUs() < deadline) {
                 StdPollFD pfd{fd, stdPollIn, 0};
@@ -252,7 +256,29 @@ namespace {
 
                 request.append(tmp, (size_t)got);
 
-                if (StringView(request).search(u8"\r\n\r\n")) {
+                if (!headersDone) {
+                    const StringView seen(request);
+
+                    if (const u8* marker = seen.search(u8"\r\n\r\n")) {
+                        headersDone = true;
+                        headerEnd = (size_t)(marker - seen.data()) + 4;
+                        const StringView headers(seen.data(), headerEnd);
+
+                        if (const u8* length =
+                                headers.search(u8"Content-Length: ")) {
+                            const u8* p = length + 16;
+
+                            while (p < seen.data() + headerEnd &&
+                                   *p >= u8'0' && *p <= u8'9') {
+                                contentLength =
+                                    contentLength * 10 + (size_t)(*p - u8'0');
+                                ++p;
+                            }
+                        }
+                    }
+                }
+
+                if (headersDone && request.used() >= headerEnd + contentLength) {
                     return;
                 }
             }
@@ -373,6 +399,11 @@ namespace {
 
         u16 port() const {
             return listener.port;
+        }
+
+        StringView request() {
+            finish();
+            return StringView(runnable.request);
         }
 
         static ListenPair listenOnce() {
@@ -796,6 +827,45 @@ STD_TEST_SUITE(LlmHttp) {
         STD_INSIST(StringView(sink.content) == u8"hello");
         STD_INSIST(StringView(sink.finish) == u8"stop");
         STD_INSIST(client.status() == 200);
+    }
+
+    STD_TEST(ChatRequestCarriesReasoningEffortOnlyWhenSet) {
+        Buffer body;
+
+        appendText(body, u8"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n");
+        appendText(body, u8"data: [DONE]\n\n");
+        Buffer response = jsonResponse(u8"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream", StringView(body));
+
+        RunningServer server(StringView(response), 13);
+        Buffer url = makeUrl(server.port());
+        WireMessage message{StringView(u8"user"), StringView(u8"hi")};
+        Runtime rt;
+        ChatClient client(rt.pool.mutPtr(), rt.exec);
+        Buffer error;
+
+        STD_INSIST(client.start(StringView(url), u8"deepseek-v4-pro", StringView(), &message, 1, error, StringView(u8"high")));
+
+        LiveChatSink sink;
+
+        STD_INSIST(pumpChatUntilDone(client, sink, 5000));
+        STD_INSIST(sink.errorCount == 0);
+        const StringView seen = server.request();
+
+        STD_INSIST(seen.search(u8"\"reasoning_effort\":\"high\"") != nullptr);
+
+        RunningServer plainServer(StringView(response), 13);
+        Buffer plainUrl = makeUrl(plainServer.port());
+        ChatClient plainClient(rt.pool.mutPtr(), rt.exec);
+
+        STD_INSIST(plainClient.start(StringView(plainUrl), u8"deepseek-v4-pro", StringView(), &message, 1, error));
+
+        LiveChatSink plainSink;
+
+        STD_INSIST(pumpChatUntilDone(plainClient, plainSink, 5000));
+        const StringView plainSeen = plainServer.request();
+
+        STD_INSIST(plainSeen.search(u8"reasoning_effort") == nullptr);
+        STD_INSIST(plainSeen.search(u8"\"stream\":true") != nullptr);
     }
 
     STD_TEST(ChatErrorBodyIsReported) {

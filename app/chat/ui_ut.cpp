@@ -22,9 +22,13 @@ struct FakeActions : chatui::AppActions {
   u64 newChats = 0;
   u64 deletes = 0;
   u64 modelPicks = 0;
+  u64 effortPicks = 0;
   chatui::ChatRoot *ui = nullptr;
   stl::Buffer lastModel{};
+  stl::Buffer lastEffort{};
   stl::Buffer lastPrompt{};
+  stl::Vector<stl::StringView> models{};
+  stl::Vector<stl::StringView> efforts{};
 
   FakeActions(cx::ViewRoot &rootRef, chat::ChatStore &storeRef)
       : root(rootRef), doc(storeRef) {}
@@ -59,6 +63,36 @@ struct FakeActions : chatui::AppActions {
     doc.setModel(model);
     lastModel = stl::Buffer(model);
     ++modelPicks;
+  }
+  void selectReasoningEffort(stl::StringView effort) override {
+    doc.setReasoningEffort(effort);
+    lastEffort = stl::Buffer(effort);
+    ++effortPicks;
+  }
+  stl::StringView reasoningEffort() const noexcept override {
+    return doc.reasoningEffort();
+  }
+  void openModelMenu(cx::Point anchor) override {
+    if (ui != nullptr) {
+      ui->openModelMenu(anchor);
+    }
+  }
+  void openEffortMenu(cx::Point anchor) override {
+    if (ui != nullptr) {
+      ui->openEffortMenu(anchor);
+    }
+  }
+  u32 modelCount() const noexcept override {
+    return static_cast<u32>(models.length());
+  }
+  stl::StringView modelAt(u32 index) const noexcept override {
+    return index < models.length() ? models[index] : stl::StringView();
+  }
+  u32 reasoningEffortCount() const noexcept override {
+    return static_cast<u32>(efforts.length());
+  }
+  stl::StringView reasoningEffortAt(u32 index) const noexcept override {
+    return index < efforts.length() ? efforts[index] : stl::StringView();
   }
 
   void toggleSettings() override { settingsOpen = !settingsOpen; }
@@ -277,7 +311,7 @@ STD_TEST_SUITE(ChatUi) {
 
     STD_INSIST(harness.root.paint(damaged));
     STD_INSIST(hasText(damaged, StringView(u8"Working")));
-    STD_INSIST(!hasText(damaged, StringView(u8"Models")));
+    STD_INSIST(!hasText(damaged, StringView(u8"Today")));
 
     // What the loop does before presenting: force a complete frame.
     harness.root.invalidate();
@@ -286,7 +320,7 @@ STD_TEST_SUITE(ChatUi) {
     cx::DrawList full;
 
     STD_INSIST(harness.root.paint(full));
-    STD_INSIST(hasText(full, StringView(u8"Models")));
+    STD_INSIST(hasText(full, StringView(u8"Today")));
     STD_INSIST(full.size() > damaged.size());
   }
 
@@ -456,25 +490,154 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(harness.store.count() == 1);
   }
 
-  STD_TEST(ModelListButtonsPickTheModel) {
+  STD_TEST(ComposerModelPillPicksTheModel) {
     Harness harness;
-    const stl::StringView models[] = {StringView(u8"alpha"),
-                                      StringView(u8"beta")};
 
-    harness.ui->sidebar()->setModels(models, 2);
+    harness.actions.models.pushBack(StringView(u8"alpha"));
+    harness.actions.models.pushBack(StringView(u8"beta"));
     harness.sync();
     harness.arrange();
 
-    // The list holds the "Today" caption, the rows, the "Models" caption and
-    // the model buttons; the accessor keeps the test independent of captions.
-    auto *beta = harness.ui->sidebar()->modelButton(1);
+    // The old sidebar model panel is gone; selection moved into the pill.
+    STD_INSIST(harness.ui->sidebar()->modelButton(0) == nullptr);
 
-    STD_INSIST(harness.ui->sidebar()->modelButton(0) != nullptr);
-    STD_INSIST(beta != nullptr);
-    harness.click(beta);
+    cx::DrawList full;
 
+    STD_INSIST(harness.root.paint(full));
+
+    for (size_t i = 0; i < full.size(); ++i) {
+      if (full.commands()[i].kind == cx::DrawCommandKind::Text &&
+          full.commands()[i].text == StringView(u8"Models")) {
+        STD_INSIST(false);
+      }
+    }
+
+    cx::Button *pill = harness.ui->main()->modelPill();
+
+    STD_INSIST(pill != nullptr);
+    harness.click(pill);
+
+    chatui::ContextMenu *menu = harness.ui->contextMenu();
+
+    STD_INSIST(menu != nullptr && menu->isOpen());
+    STD_INSIST(menu->itemBounds(0).w > 0.0f);
+
+    const cx::Rect beta = menu->itemBounds(1);
+
+    STD_INSIST(beta.w > 0.0f);
+
+    cx::Event press;
+    press.type = cx::EventType::MouseDown;
+    press.button = cx::MouseButton::Left;
+    press.pos = beta.center();
+    STD_INSIST(harness.root.handle(press));
+    press.type = cx::EventType::MouseUp;
+    harness.root.handle(press);
+
+    STD_INSIST(!menu->isOpen());
     STD_INSIST(harness.actions.modelPicks == 1);
     STD_INSIST(StringView(harness.store.model()) == StringView(u8"beta"));
+  }
+
+  STD_TEST(ComposerReasoningPillPicksEffortAndDefault) {
+    Harness harness;
+
+    harness.actions.efforts.pushBack(StringView(u8"low"));
+    harness.actions.efforts.pushBack(StringView(u8"high"));
+    harness.sync();
+    harness.arrange();
+
+    cx::Button *pill = harness.ui->main()->reasoningPill();
+
+    STD_INSIST(pill != nullptr);
+    harness.click(pill);
+
+    chatui::ContextMenu *menu = harness.ui->contextMenu();
+
+    STD_INSIST(menu != nullptr && menu->isOpen());
+    STD_INSIST(menu->itemBounds(0).w > 0.0f);
+    STD_INSIST(menu->itemBounds(2).w > 0.0f);
+
+    const cx::Rect high = menu->itemBounds(2);
+
+    cx::Event press;
+    press.type = cx::EventType::MouseDown;
+    press.button = cx::MouseButton::Left;
+    press.pos = high.center();
+    STD_INSIST(harness.root.handle(press));
+    press.type = cx::EventType::MouseUp;
+    harness.root.handle(press);
+
+    STD_INSIST(!menu->isOpen());
+    STD_INSIST(harness.actions.effortPicks == 1);
+    STD_INSIST(StringView(harness.store.reasoningEffort()) ==
+               StringView(u8"high"));
+
+    harness.sync();
+    harness.arrange();
+
+    cx::DrawList highFrame;
+
+    STD_INSIST(harness.root.paint(highFrame));
+
+    bool highLabel = false;
+
+    for (size_t i = 0; i < highFrame.size(); ++i) {
+      if (highFrame.commands()[i].kind == cx::DrawCommandKind::Text &&
+          highFrame.commands()[i].text == StringView(u8"Reasoning: high")) {
+        highLabel = true;
+      }
+    }
+    STD_INSIST(highLabel);
+
+    // The first item is the model default: selecting it clears the field.
+    harness.click(pill);
+    const cx::Rect def = menu->itemBounds(0);
+
+    STD_INSIST(def.w > 0.0f);
+    press.pos = def.center();
+    press.type = cx::EventType::MouseDown;
+    STD_INSIST(harness.root.handle(press));
+    press.type = cx::EventType::MouseUp;
+    harness.root.handle(press);
+
+    STD_INSIST(harness.actions.effortPicks == 2);
+    STD_INSIST(harness.store.reasoningEffort().empty());
+  }
+
+  STD_TEST(LongModelPickerScrollsWithTheWheel) {
+    Harness harness;
+
+    static const char *const names[20] = {
+        "m-0",  "m-1",  "m-2",  "m-3",  "m-4",  "m-5",  "m-6",
+        "m-7",  "m-8",  "m-9",  "m-10", "m-11", "m-12", "m-13",
+        "m-14", "m-15", "m-16", "m-17", "m-18", "m-19"};
+
+    for (u32 i = 0; i < 20; ++i) {
+      harness.actions.models.pushBack(StringView(names[i]));
+    }
+    harness.sync();
+    harness.arrange();
+    harness.click(harness.ui->main()->modelPill());
+
+    chatui::ContextMenu *menu = harness.ui->contextMenu();
+
+    STD_INSIST(menu != nullptr && menu->isOpen());
+    STD_INSIST(menu->itemBounds(0).w > 0.0f);
+    STD_INSIST(menu->itemBounds(10).w == 0.0f);
+    STD_INSIST(menu->itemBounds(19).w == 0.0f);
+
+    cx::Event wheel;
+    wheel.type = cx::EventType::Wheel;
+    wheel.pos = menu->itemBounds(0).center();
+    wheel.wheel.y = -1.0f;
+    STD_INSIST(harness.root.handle(wheel));
+    STD_INSIST(menu->itemBounds(10).w > 0.0f);
+
+    for (int i = 0; i < 10; ++i) {
+      STD_INSIST(harness.root.handle(wheel));
+    }
+    STD_INSIST(menu->itemBounds(19).w > 0.0f);
   }
 
   STD_TEST(EnterInTheInputSubmits) {

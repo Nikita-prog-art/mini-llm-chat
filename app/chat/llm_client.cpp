@@ -103,7 +103,7 @@ namespace chat {
         cancel();
     }
 
-    bool ChatClient::start(stl::StringView baseUrl, stl::StringView model, stl::StringView systemPrompt, WireMessage const* messages, size_t count, stl::Buffer& error) {
+    bool ChatClient::start(stl::StringView baseUrl, stl::StringView model, stl::StringView systemPrompt, WireMessage const* messages, size_t count, stl::Buffer& error, stl::StringView reasoningEffort) {
         http_->cancel();
         sse_.reset();
         sink_ = nullptr;
@@ -125,6 +125,10 @@ namespace chat {
         stl::Buffer body;
         appendBytes(body, u8"{\"model\":");
         jsonAppendString(body, model);
+        if (!reasoningEffort.empty()) {
+            appendBytes(body, u8",\"reasoning_effort\":");
+            jsonAppendString(body, reasoningEffort);
+        }
         appendBytes(body, u8",\"stream\":true,\"messages\":[");
         bool comma = false;
 

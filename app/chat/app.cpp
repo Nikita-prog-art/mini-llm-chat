@@ -184,8 +184,7 @@ void ChatApp::sync() {
     ui_->main()->sync(store_, settingsVisible_);
     uiRevision_ = revision;
   } else {
-    // The model list is not covered by the store revision: sidebar::sync
-    // is a cheap revision check internally.
+    // The sidebar does its own cheap revision check.
     ui_->sidebar()->sync();
   }
 
@@ -221,8 +220,9 @@ void ChatApp::parseModels(stl::StringView json) {
     return;
   }
 
-  modelsPool_ = stl::ObjPool::fromMemory();
   models_.clear();
+  efforts_.clear();
+  modelsPool_ = stl::ObjPool::fromMemory();
 
   for (u32 i = 0; i < data->size(); ++i) {
     chat::JsonNode const *item = data->at(i);
@@ -233,13 +233,70 @@ void ChatApp::parseModels(stl::StringView json) {
 
     chat::JsonNode const *id = item->member(stl::StringView(u8"id"));
 
-    if (id != nullptr && id->type() == chat::JsonType::String &&
-        !id->string().empty()) {
-      models_.pushBack(modelsPool_->intern(id->string()));
+    if (id == nullptr || id->type() != chat::JsonType::String ||
+        id->string().empty()) {
+      continue;
     }
+
+    ModelOption model{};
+    model.id = modelsPool_->intern(id->string());
+    model.effortFirst = static_cast<u32>(efforts_.length());
+
+    chat::JsonNode const *options =
+        item->member(stl::StringView(u8"reasoning_options"));
+
+    if (options != nullptr && options->type() == chat::JsonType::Array) {
+      for (u32 optionIndex = 0; optionIndex < options->size();
+           ++optionIndex) {
+        chat::JsonNode const *option = options->at(optionIndex);
+
+        if (option == nullptr || option->type() != chat::JsonType::Object) {
+          continue;
+        }
+
+        chat::JsonNode const *type =
+            option->member(stl::StringView(u8"type"));
+
+        if (type == nullptr || type->type() != chat::JsonType::String ||
+            type->string() != stl::StringView(u8"effort")) {
+          continue;
+        }
+
+        chat::JsonNode const *values =
+            option->member(stl::StringView(u8"values"));
+
+        if (values == nullptr || values->type() != chat::JsonType::Array) {
+          continue;
+        }
+
+        for (u32 valueIndex = 0; valueIndex < values->size(); ++valueIndex) {
+          chat::JsonNode const *value = values->at(valueIndex);
+
+          if (value == nullptr || value->type() != chat::JsonType::String ||
+              value->string().empty()) {
+            continue;
+          }
+
+          bool duplicate = false;
+
+          for (u32 existing = 0; existing < model.effortCount; ++existing) {
+            if (efforts_[model.effortFirst + existing] == value->string()) {
+              duplicate = true;
+              break;
+            }
+          }
+
+          if (!duplicate) {
+            efforts_.pushBack(modelsPool_->intern(value->string()));
+            ++model.effortCount;
+          }
+        }
+      }
+    }
+
+    models_.pushBack(model);
   }
 
-  ui_->sidebar()->setModels(models_.data(), models_.length());
   ui_->sidebar()->sync();
 
   char summary[64];
@@ -409,8 +466,96 @@ void ChatApp::openChatMenu(chat::Conversation *conversation,
 
 void ChatApp::selectModel(stl::StringView model) {
   store_.setModel(model);
+
+  // Drop an effort the new model does not offer instead of silently sending
+  // an unsupported level; "empty" means the model default.
+  if (!store_.reasoningEffort().empty()) {
+    u32 first = 0;
+    const u32 count = effortsForModel(store_.model(), first);
+    bool supported = false;
+
+    for (u32 i = 0; i < count; ++i) {
+      if (efforts_[first + i] == store_.reasoningEffort()) {
+        supported = true;
+        break;
+      }
+    }
+
+    if (!supported) {
+      store_.setReasoningEffort(stl::StringView());
+    }
+  }
+
   save();
   forceSync();
+}
+
+void ChatApp::selectReasoningEffort(stl::StringView effort) {
+  store_.setReasoningEffort(effort);
+  save();
+  forceSync();
+}
+
+stl::StringView ChatApp::reasoningEffort() const noexcept {
+  return store_.reasoningEffort();
+}
+
+void ChatApp::openModelMenu(cx::Point anchor) {
+  if (ui_ != nullptr) {
+    ui_->openModelMenu(anchor);
+  }
+}
+
+void ChatApp::openEffortMenu(cx::Point anchor) {
+  if (ui_ != nullptr) {
+    ui_->openEffortMenu(anchor);
+  }
+}
+
+u32 ChatApp::modelCount() const noexcept {
+  return static_cast<u32>(models_.length());
+}
+
+stl::StringView ChatApp::modelAt(u32 index) const noexcept {
+  return index < models_.length() ? models_[index].id : stl::StringView();
+}
+
+u32 ChatApp::effortsForModel(stl::StringView model,
+                             u32 &first) const noexcept {
+  for (size_t i = 0; i < models_.length(); ++i) {
+    if (models_[i].id == model) {
+      first = models_[i].effortFirst;
+      return models_[i].effortCount;
+    }
+  }
+
+  first = 0;
+  return 0;
+}
+
+u32 ChatApp::reasoningEffortCount() const noexcept {
+  u32 first = 0;
+  const u32 count = effortsForModel(store_.model(), first);
+
+  return count > 0 ? count : 3u;
+}
+
+stl::StringView ChatApp::reasoningEffortAt(u32 index) const noexcept {
+  u32 first = 0;
+  const u32 count = effortsForModel(store_.model(), first);
+
+  if (count > 0) {
+    return index < count ? efforts_[first + index] : stl::StringView();
+  }
+
+  switch (index) {
+  case 0:
+    return stl::StringView(u8"low");
+  case 1:
+    return stl::StringView(u8"medium");
+  default:
+    return stl::StringView(u8"high");
+  }
 }
 
 bool ChatApp::isActiveChat(
@@ -487,7 +632,7 @@ void ChatApp::submit() {
 
   if (!chatClient_.start(stl::StringView(baseUrl_), store_.model(),
                          store_.systemPrompt(), wire.data(), wire.length(),
-                         error)) {
+                         error, store_.reasoningEffort())) {
     stl::Buffer text2;
 
     text2.append(u8"[request failed] ", 17);
