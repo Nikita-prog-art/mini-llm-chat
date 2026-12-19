@@ -2,12 +2,16 @@
 
 #include "json.h"
 
+#include <std/mem/obj_pool.h>
 #include <std/sys/crt.h>
+#include <std/thr/async.h>
+#include <std/thr/semaphore.h>
 
 namespace chat {
     namespace {
         constexpr size_t maxErrorBody = 65536;
         constexpr size_t maxErrorText = 500;
+        constexpr size_t maxModelsBody = 4u << 20;
 
         void appendBytes(stl::Buffer& out, stl::StringView text) {
             out.append(text.data(), text.length());
@@ -49,11 +53,6 @@ namespace chat {
         }
 
         // Most useful human-readable text from an API error body.
-        // A bound sink sees deltas as they arrive; until then the body waits here,
-        // and one frame of a long answer is far below this.
-        constexpr size_t maxPendingBody = 4u << 20;
-        constexpr size_t maxModelsBody = 4u << 20;
-
         stl::StringView errorMessage(stl::StringView body, stl::Buffer& scratch) {
             JsonDoc doc(body);
 
@@ -95,8 +94,20 @@ namespace chat {
         }
     }
 
+    // The outcome lives in the caller's pool and is filled before its semaphore
+    // is posted. The Future producer captures only this object and the
+    // semaphore, so a client that is destroyed while the producer is parked
+    // cannot leave the producer reading freed client memory.
+    struct ChatClient::Outcome {
+        bool ok = false;
+        stl::Buffer error;
+        stl::Buffer finishReason;
+    };
+
     ChatClient::ChatClient(stl::ObjPool* pool, stl::CoroExecutor* exec) noexcept
-        : http_(HttpRequest::create(pool, exec)) {
+        : http_(HttpRequest::create(pool, exec))
+        , pool_(pool)
+        , exec_(exec) {
     }
 
     ChatClient::~ChatClient() {
@@ -104,23 +115,26 @@ namespace chat {
     }
 
     bool ChatClient::start(stl::StringView baseUrl, stl::StringView model, stl::StringView systemPrompt, WireMessage const* messages, size_t count, stl::Buffer& error, stl::StringView reasoningEffort) {
-        http_->cancel();
+        cancel();
         sse_.reset();
-        sink_ = nullptr;
-        pendingBody_.reset();
-        doneError_.reset();
-        doneStatus_ = 0;
-        httpDone_ = false;
-        delivered_ = false;
-        cancelled_ = false;
-        errorBody_.reset();
-        errorText_.reset();
-        finishReason_.reset();
+        future_ = {};
+        hasFuture_ = false;
+        outcome_ = nullptr;
+        done_ = nullptr;
+        notified_ = false;
         finished_ = false;
         errored_ = false;
+        cancelled_ = false;
         sawChunk_ = false;
         parseFailed_ = false;
         anyContent_ = false;
+        exposedReasoning_ = 0;
+        exposedContent_ = 0;
+        reasoning_.reset();
+        content_.reset();
+        errorBody_.reset();
+        errorText_.reset();
+        finishReason_.reset();
 
         stl::Buffer body;
         appendBytes(body, u8"{\"model\":");
@@ -148,39 +162,86 @@ namespace chat {
 
         appendBytes(body, u8"]}");
 
-        return http_->start(stl::StringView(u8"POST"), baseUrl, stl::StringView(u8"/chat/completions"), stl::StringView(body), error, *this);
+        if (exec_ != nullptr) {
+            outcome_ = pool_->make<Outcome>();
+            done_ = stl::Semaphore::create(pool_, 0, exec_);
+        }
+        notified_ = false;
+
+        if (!http_->start(stl::StringView(u8"POST"), baseUrl, stl::StringView(u8"/chat/completions"), stl::StringView(body), error, *this)) {
+            outcome_ = nullptr;
+            done_ = nullptr;
+
+            return false;
+        }
+
+        Outcome* outcome = outcome_;
+        stl::Semaphore* sem = done_;
+        future_ = stl::async(exec_, [outcome, sem] {
+            sem->wait();
+            ChatResult result;
+            result.ok = outcome->ok;
+            result.error = stl::StringView(outcome->error);
+            result.finishReason = stl::StringView(outcome->finishReason);
+
+            return result;
+        });
+        hasFuture_ = true;
+
+        return true;
     }
 
-    void ChatClient::bind(ChatSink& sink) noexcept {
-        if (cancelled_) {
-            return;
+    bool ChatClient::poll(ChatDelta& out) noexcept {
+        const size_t reasoningUsed = reasoning_.used();
+        const size_t contentUsed = content_.used();
+
+        out.reasoning = reasoningUsed > exposedReasoning_
+                            ? stl::StringView((const u8*)reasoning_.data() + exposedReasoning_, reasoningUsed - exposedReasoning_)
+                            : stl::StringView();
+        out.content = contentUsed > exposedContent_
+                          ? stl::StringView((const u8*)content_.data() + exposedContent_, contentUsed - exposedContent_)
+                          : stl::StringView();
+        exposedReasoning_ = reasoningUsed;
+        exposedContent_ = contentUsed;
+
+        return !out.reasoning.empty() || !out.content.empty();
+    }
+
+    ChatResult const* ChatClient::result() noexcept {
+        if (!hasFuture_) {
+            return nullptr;
         }
 
-        sink_ = &sink;
+        ChatResult* result = future_.posted();
 
-        // Bytes that arrived before this frame, then the completion if it is
-        // already here: the request reports from its own thread, and the UI only
-        // learns where to put the answer when it gets a frame.
-        if (pendingBody_.used() != 0) {
-            const stl::StringView replay(pendingBody_);
-            sse_.feed(replay, *this);
-            pendingBody_.reset();
+        if (result == nullptr) {
+            return nullptr;
         }
 
-        if (httpDone_ && !finished_ && !errored_) {
-            handleDone(doneStatus_, stl::StringView(doneError_));
-        }
+        resultCache_ = *result;
+        hasFuture_ = false;
+        future_ = {};
+
+        return &resultCache_;
     }
 
     bool ChatClient::active() const noexcept {
-        return http_->active() && !finished_ && !errored_;
+        return http_->active() && !finished_ && !errored_ && !cancelled_;
+    }
+
+    bool ChatClient::pending() const noexcept {
+        return hasFuture_;
     }
 
     void ChatClient::cancel() noexcept {
         http_->cancel();
-        sink_ = nullptr;
         cancelled_ = true;
-        finished_ = true;
+
+        if (!finished_ && !errored_ && !notified_) {
+            finished_ = true;
+            errored_ = true;
+            completeOutcome(false, stl::StringView(u8"cancelled"), stl::StringView());
+        }
     }
 
     u32 ChatClient::status() const noexcept {
@@ -197,32 +258,38 @@ namespace chat {
         // connection; cancel the still-running request so its fiber does not
         // linger on the socket (or get reused by the next start()).
         http_->cancel();
-        deliverFinished();
+        completeOutcome(true, stl::StringView(), stl::StringView(finishReason_));
     }
 
-    void ChatClient::deliverFinished() {
-        if (delivered_) {
+    void ChatClient::completeOutcome(bool ok, stl::StringView error, stl::StringView finishReason) {
+        if (notified_ || outcome_ == nullptr) {
             return;
         }
 
-        delivered_ = true;
+        notified_ = true;
+        outcome_->ok = ok;
+        outcome_->error.reset();
+        if (!error.empty()) {
+            appendBytes(outcome_->error, error);
+        }
+        outcome_->finishReason.reset();
+        if (!finishReason.empty()) {
+            appendBytes(outcome_->finishReason, finishReason);
+        }
 
-        if (sink_ != nullptr) {
-            sink_->onChatFinished(stl::StringView(finishReason_));
+        if (done_ != nullptr) {
+            done_->post();
         }
     }
 
     void ChatClient::deliverErrorText(stl::StringView message) {
-        if (delivered_) {
+        if (finished_ || notified_) {
             return;
         }
 
-        delivered_ = true;
+        errored_ = true;
         http_->cancel();
-
-        if (sink_ != nullptr) {
-            sink_->onChatError(message);
-        }
+        completeOutcome(false, message, stl::StringView());
     }
 
     void ChatClient::failChat(stl::StringView message) {
@@ -232,7 +299,8 @@ namespace chat {
 
         errored_ = true;
         http_->cancel();
-        deliverErrorText(message.empty() ? stl::StringView(u8"transport error") : message);
+        completeOutcome(false, message.empty() ? stl::StringView(u8"transport error") : message,
+                        stl::StringView());
     }
 
     void ChatClient::onHttpBody(stl::StringView bytes) {
@@ -244,18 +312,10 @@ namespace chat {
 
         if (code < 200 || code >= 300) {
             // An error body is not an event stream: it is parsed once the status
-            // says the request failed, whether or not a sink is bound yet.
+            // says the request failed.
             if (errorBody_.used() < maxErrorBody) {
                 const size_t room = maxErrorBody - errorBody_.used();
                 appendBytes(errorBody_, stl::StringView(bytes.data(), bytes.length() < room ? bytes.length() : room));
-            }
-
-            return;
-        }
-
-        if (sink_ == nullptr) {
-            if (pendingBody_.used() < maxPendingBody) {
-                appendBytes(pendingBody_, bytes);
             }
 
             return;
@@ -269,21 +329,10 @@ namespace chat {
             return;
         }
 
-        if (sink_ == nullptr) {
-            // Not delivered yet: bind() replays the body and then finishes.
-            httpDone_ = true;
-            doneStatus_ = status;
-            doneError_.reset();
-            appendBytes(doneError_, error);
-
-            return;
-        }
-
         handleDone(status, error);
     }
 
     void ChatClient::handleDone(u32 status, stl::StringView error) {
-
         if (!error.empty()) {
             failChat(error);
 
@@ -293,7 +342,7 @@ namespace chat {
         if (status < 200 || status >= 300) {
             errored_ = true;
             // The view points into errorBody_ or into errorText_ used as scratch;
-            // it is reported before anything can touch either again.
+            // it is copied into the outcome before anything can touch either.
             deliverErrorText(errorMessage(stl::StringView(errorBody_), errorText_));
 
             return;
@@ -316,7 +365,7 @@ namespace chat {
     }
 
     void ChatClient::onSseData(stl::StringView data) {
-        if (!sink_ || finished_ || errored_) {
+        if (finished_ || errored_ || cancelled_) {
             return;
         }
 
@@ -361,23 +410,27 @@ namespace chat {
         JsonNode const* reasoning = doc.get(u8"choices/0/delta/reasoning_content");
 
         if (reasoning && reasoning->type() == JsonType::String && !reasoning->string().empty()) {
-            sink_->onChatReasoning(reasoning->string());
-
-            if (finished_ || errored_) {
-                return;
-            }
+            appendBytes(reasoning_, reasoning->string());
         }
 
         JsonNode const* content = doc.get(u8"choices/0/delta/content");
 
         if (content && content->type() == JsonType::String && !content->string().empty()) {
             anyContent_ = true;
-            sink_->onChatContent(content->string());
+            appendBytes(content_, content->string());
         }
     }
 
+    struct ModelsClient::Outcome {
+        bool ok = false;
+        stl::Buffer body;
+        stl::Buffer error;
+    };
+
     ModelsClient::ModelsClient(stl::ObjPool* pool, stl::CoroExecutor* exec) noexcept
-        : http_(HttpRequest::create(pool, exec)) {
+        : http_(HttpRequest::create(pool, exec))
+        , pool_(pool)
+        , exec_(exec) {
     }
 
     ModelsClient::~ModelsClient() {
@@ -385,58 +438,121 @@ namespace chat {
     }
 
     bool ModelsClient::start(stl::StringView baseUrl, stl::Buffer& error) {
-        http_->cancel();
-        sink_ = nullptr;
-        body_.reset();
+        cancel();
+        future_ = {};
+        hasFuture_ = false;
+        outcome_ = nullptr;
+        sem_ = nullptr;
+        notified_ = false;
         errorText_.reset();
-        outcomeError_.reset();
         status_ = 0;
         done_ = false;
-        delivered_ = false;
         cancelled_ = false;
         tooLarge_ = false;
 
-        return http_->start(stl::StringView(u8"GET"), baseUrl, stl::StringView(u8"/models"), stl::StringView(), error, *this);
-    }
-
-    void ModelsClient::bind(ModelsSink& sink) noexcept {
-        if (cancelled_) {
-            return;
+        if (exec_ != nullptr) {
+            outcome_ = pool_->make<Outcome>();
+            sem_ = stl::Semaphore::create(pool_, 0, exec_);
         }
 
-        sink_ = &sink;
-        deliver();
+        if (!http_->start(stl::StringView(u8"GET"), baseUrl, stl::StringView(u8"/models"), stl::StringView(), error, *this)) {
+            outcome_ = nullptr;
+            sem_ = nullptr;
+
+            return false;
+        }
+
+        Outcome* outcome = outcome_;
+        stl::Semaphore* sem = sem_;
+        future_ = stl::async(exec_, [outcome, sem] {
+            sem->wait();
+            ModelsResult result;
+            result.ok = outcome->ok;
+            result.body = stl::StringView(outcome->body);
+            result.error = stl::StringView(outcome->error);
+
+            return result;
+        });
+        hasFuture_ = true;
+
+        return true;
+    }
+
+    ModelsResult const* ModelsClient::result() noexcept {
+        if (!hasFuture_) {
+            return nullptr;
+        }
+
+        ModelsResult* result = future_.posted();
+
+        if (result == nullptr) {
+            return nullptr;
+        }
+
+        resultCache_ = *result;
+        hasFuture_ = false;
+        future_ = {};
+
+        return &resultCache_;
     }
 
     bool ModelsClient::active() const noexcept {
-        return http_->active() && !done_;
+        return http_->active() && !done_ && !cancelled_;
+    }
+
+    bool ModelsClient::pending() const noexcept {
+        return hasFuture_;
     }
 
     void ModelsClient::cancel() noexcept {
         http_->cancel();
-        sink_ = nullptr;
         cancelled_ = true;
         done_ = true;
+
+        if (!notified_ && outcome_ != nullptr) {
+            completeOutcome(false, stl::StringView(u8"cancelled"));
+        }
+    }
+
+    u32 ModelsClient::status() const noexcept {
+        return status_;
+    }
+
+    void ModelsClient::completeOutcome(bool ok, stl::StringView error) {
+        if (notified_ || outcome_ == nullptr) {
+            return;
+        }
+
+        notified_ = true;
+        outcome_->ok = ok;
+        outcome_->error.reset();
+        if (!error.empty()) {
+            appendBytes(outcome_->error, error);
+        }
+
+        if (sem_ != nullptr) {
+            sem_->post();
+        }
     }
 
     void ModelsClient::onHttpBody(stl::StringView bytes) {
-        if (cancelled_ || done_ || tooLarge_) {
+        if (cancelled_ || done_ || tooLarge_ || outcome_ == nullptr) {
             return;
         }
 
-        if (body_.used() >= maxModelsBody) {
+        if (outcome_->body.used() >= maxModelsBody) {
             tooLarge_ = true;
 
             return;
         }
 
-        const size_t room = maxModelsBody - body_.used();
+        const size_t room = maxModelsBody - outcome_->body.used();
 
         if (bytes.length() > room) {
-            body_.append(bytes.data(), room);
+            outcome_->body.append(bytes.data(), room);
             tooLarge_ = true;
         } else {
-            body_.append(bytes.data(), bytes.length());
+            outcome_->body.append(bytes.data(), bytes.length());
         }
     }
 
@@ -447,32 +563,15 @@ namespace chat {
 
         done_ = true;
         status_ = status;
-        outcomeError_.reset();
 
         if (!error.empty()) {
-            appendBytes(outcomeError_, error);
+            completeOutcome(false, error);
         } else if (tooLarge_) {
-            appendBytes(outcomeError_, stl::StringView(u8"models response is too large"));
+            completeOutcome(false, stl::StringView(u8"models response is too large"));
         } else if (status < 200 || status >= 300) {
-            appendBytes(outcomeError_, errorMessage(stl::StringView(body_), errorText_));
+            completeOutcome(false, errorMessage(stl::StringView(outcome_->body), errorText_));
+        } else {
+            completeOutcome(true, stl::StringView());
         }
-
-        deliver();
-    }
-
-    void ModelsClient::deliver() {
-        if (!done_ || delivered_ || cancelled_ || sink_ == nullptr) {
-            return;
-        }
-
-        delivered_ = true;
-
-        if (outcomeError_.used() != 0) {
-            sink_->onModelsError(stl::StringView(outcomeError_));
-
-            return;
-        }
-
-        sink_->onModelsBody(stl::StringView(body_));
     }
 }

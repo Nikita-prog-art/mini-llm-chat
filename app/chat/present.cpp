@@ -170,8 +170,8 @@ void Presenter::present(cx::Host &host, cx::DrawList const &list,
 
   frame.resize(pixels);
 
-  cx::TextBackend *active = backend != nullptr ? backend
-                                                   : &cx::bricksTextBackend();
+  cx::StubTextBackend localStub;
+  cx::TextBackend *active = backend != nullptr ? backend : &localStub;
 
   if (full) {
     frame.clear();
@@ -240,8 +240,8 @@ void Presenter::present(cx::Host &host, cx::DrawList const &list,
 void paint(cx::DrawList const &list, cx::Size logical, cx::f32 scale,
            CanvasBuffer &frame, cx::DrawList &scratch,
            cx::TextBackend *backend) {
-  cx::TextBackend *active = backend != nullptr ? backend
-                                                   : &cx::bricksTextBackend();
+  cx::StubTextBackend localStub;
+  cx::TextBackend *active = backend != nullptr ? backend : &localStub;
 
   if (!(scale > 1.0f)) {
     frame.resize(logical);

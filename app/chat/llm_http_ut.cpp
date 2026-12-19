@@ -438,48 +438,20 @@ namespace {
         return url;
     }
 
-    struct LiveChatSink: public ChatSink {
+    struct LiveChatSink {
         Buffer content;
         Buffer reasoning;
         Buffer finish;
         Buffer error;
         u32 finishedCount = 0;
         u32 errorCount = 0;
-
-        void onChatReasoning(StringView text) override {
-            reasoning.append(text.data(), text.length());
-        }
-
-        void onChatContent(StringView text) override {
-            content.append(text.data(), text.length());
-        }
-
-        void onChatFinished(StringView reason) override {
-            finish.append(reason.data(), reason.length());
-            ++finishedCount;
-        }
-
-        void onChatError(StringView message) override {
-            error.append(message.data(), message.length());
-            ++errorCount;
-        }
     };
 
-    struct TestModelsSink: public ModelsSink {
+    struct TestModelsSink {
         Buffer body;
         Buffer error;
         u32 bodyCount = 0;
         u32 errorCount = 0;
-
-        void onModelsBody(StringView json) override {
-            body.append(json.data(), json.length());
-            ++bodyCount;
-        }
-
-        void onModelsError(StringView message) override {
-            error.append(message.data(), message.length());
-            ++errorCount;
-        }
     };
 
     void appendNumber(Buffer& out, u64 value) {
@@ -512,37 +484,88 @@ namespace {
         return response;
     }
 
+    void drainChat(ChatClient& client, LiveChatSink& sink) {
+        ChatDelta delta;
+
+        while (client.poll(delta)) {
+            if (!delta.reasoning.empty()) {
+                sink.reasoning.append(delta.reasoning.data(), delta.reasoning.length());
+            }
+            if (!delta.content.empty()) {
+                sink.content.append(delta.content.data(), delta.content.length());
+            }
+        }
+    }
+
+    bool takeChatResult(ChatClient& client, LiveChatSink& sink) {
+        ChatResult const* result = client.result();
+
+        if (result == nullptr) {
+            return false;
+        }
+
+        if (result->ok) {
+            sink.finish.append(result->finishReason.data(), result->finishReason.length());
+            ++sink.finishedCount;
+        } else {
+            sink.error.append(result->error.data(), result->error.length());
+            ++sink.errorCount;
+        }
+
+        return true;
+    }
+
     bool pumpChatUntilDone(ChatClient& client, LiveChatSink& sink, u32 timeoutMs) {
         const u64 deadline = monotonicNowUs() + (u64)timeoutMs * 1000;
 
         while (monotonicNowUs() < deadline) {
-            client.bind(sink);
+            drainChat(client, sink);
 
-            // Wait for the delivery, not for active() to fall: the request may
-            // report its last bytes after the socket is already closed.
-            if (sink.finishedCount + sink.errorCount >= 1) {
+            if (takeChatResult(client, sink)) {
                 return true;
             }
 
             sleepMs(1);
         }
 
-        return false;
+        drainChat(client, sink);
+
+        return takeChatResult(client, sink);
     }
 
     bool pumpModelsUntilDone(ModelsClient& client, TestModelsSink& sink, u32 timeoutMs) {
         const u64 deadline = monotonicNowUs() + (u64)timeoutMs * 1000;
 
         while (monotonicNowUs() < deadline) {
-            client.bind(sink);
+            ModelsResult const* result = client.result();
 
-            // Wait for the delivery, not for active() to fall: the request may
-            // report its last bytes after the socket is already closed.
-            if (sink.bodyCount + sink.errorCount >= 1) {
+            if (result != nullptr) {
+                if (result->ok) {
+                    sink.body.append(result->body.data(), result->body.length());
+                    ++sink.bodyCount;
+                } else {
+                    sink.error.append(result->error.data(), result->error.length());
+                    ++sink.errorCount;
+                }
+
                 return true;
             }
 
             sleepMs(1);
+        }
+
+        ModelsResult const* result = client.result();
+
+        if (result != nullptr) {
+            if (result->ok) {
+                sink.body.append(result->body.data(), result->body.length());
+                ++sink.bodyCount;
+            } else {
+                sink.error.append(result->error.data(), result->error.length());
+                ++sink.errorCount;
+            }
+
+            return true;
         }
 
         return false;
@@ -775,17 +798,8 @@ STD_TEST_SUITE(LlmHttp) {
         STD_INSIST(client.start(u8"http://127.0.0.1:8787", u8"deepseek-v4.1-flash", StringView(), &message, 1, error));
 
         LiveChatSink sink;
-        const u64 deadline = monotonicNowUs() + 90000000ull;
 
-        while (monotonicNowUs() < deadline) {
-            client.bind(sink);
-
-            if (!client.active()) {
-                break;
-            }
-
-            sleepMs(2);
-        }
+        pumpChatUntilDone(client, sink, 90000000);
 
         printf("[live] status=%u reasoning=%.*s content=%.*s finish=%.*s error=%.*s\n", client.status(), (int)sink.reasoning.used(), (const char*)sink.reasoning.data(), (int)sink.content.used(), (const char*)sink.content.data(), (int)sink.finish.used(), (const char*)sink.finish.data(), (int)sink.error.used(), (const char*)sink.error.data());
         fflush(stdout);
@@ -1056,7 +1070,7 @@ STD_TEST_SUITE(LlmHttp) {
 
         LiveChatSink sink;
 
-        client.bind(sink);
+        STD_INSIST(pumpChatUntilDone(client, sink, 100));
         STD_INSIST(sink.errorCount == 0);
         STD_INSIST(sink.finishedCount == 1);
         STD_INSIST(StringView(sink.content) == u8"late");
@@ -1083,7 +1097,7 @@ STD_TEST_SUITE(LlmHttp) {
 
         TestModelsSink sink;
 
-        client.bind(sink);
+        STD_INSIST(pumpModelsUntilDone(client, sink, 100));
         STD_INSIST(sink.errorCount == 0);
         STD_INSIST(sink.bodyCount == 1);
         STD_INSIST(StringView(sink.body) == body);

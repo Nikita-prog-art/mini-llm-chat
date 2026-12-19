@@ -202,8 +202,6 @@ STD_TEST_SUITE(ChatPresent) {
   }
 
   STD_TEST(ScaleDisplayListMapsEveryCommand) {
-    cx::setBricksTextBackend(nullptr);
-
     cx::DrawList source;
 
     source.rect(cx::Rect{1.0f, 2.0f, 3.0f, 4.0f}, cx::rgb(255, 0, 0));
@@ -249,8 +247,6 @@ STD_TEST_SUITE(ChatPresent) {
   }
 
   STD_TEST(PaintAtOneFillsTheLogicalCanvas) {
-    cx::setBricksTextBackend(nullptr);
-
     cx::DrawList list;
 
     list.rect(cx::Rect{0.0f, 0.0f, 100.0f, 50.0f}, cx::rgb(255, 0, 0));
@@ -265,8 +261,6 @@ STD_TEST_SUITE(ChatPresent) {
   }
 
   STD_TEST(PaintAtTwoRendersPhysicalPixels) {
-    cx::setBricksTextBackend(nullptr);
-
     cx::DrawList list;
 
     // A one-pixel logical square at (1, 1) must cover 2x2 physical pixels
@@ -295,8 +289,6 @@ STD_TEST_SUITE(ChatPresent) {
   }
 
   STD_TEST(PaintClearsAReusedCanvas) {
-    cx::setBricksTextBackend(nullptr);
-
     chatpresent::CanvasBuffer frame;
     cx::DrawList scratch;
     cx::DrawList red;
@@ -443,8 +435,6 @@ STD_TEST_SUITE(ChatPresent) {
   // present must copy exactly the damaged pixels into it and leave the rest of
   // the previous frame intact (DIB kept = the next WM_PAINT is still correct).
   STD_TEST(Win32DamagePresentKeepsTheRestOfTheDib) {
-    cx::setBricksTextBackend(nullptr);
-
     cx::Win32Host host(
         cx::HostConfig{u8"chat-test", cx::Size{64.0f, 32.0f}, 1.0f});
 

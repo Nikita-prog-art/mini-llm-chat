@@ -4,6 +4,7 @@
 
 #include <app/chat/json.h>
 
+#include <mol/bricks/text_area.h>
 #include <mol/bricks/theme.h>
 
 #include <stdio.h>
@@ -131,9 +132,8 @@ ChatApp::ChatApp(cx::ViewRoot &root, stl::StringView baseUrl,
 ChatApp::~ChatApp() = default;
 
 void ChatApp::build() {
-  ui_ = root_.make<chatui::ChatRoot>();
-  ui_->build(root_, this);
-  root_.setRoot(ui_);
+  ui_ = chatui::ChatUi::create(root_, *this);
+  root_.setRoot(ui_->view());
   ui_->main()->focusInput();
   uiRevision_ = 0;
 
@@ -151,7 +151,7 @@ chat::ChatStore &ChatApp::store() noexcept { return store_; }
 
 cx::ViewRoot &ChatApp::viewRoot() noexcept { return root_; }
 
-chatui::ChatRoot *ChatApp::ui() const noexcept { return ui_; }
+chatui::ChatUi *ChatApp::ui() const noexcept { return ui_; }
 
 stl::StringView ChatApp::statePath() const noexcept {
   return statePath_.view();
@@ -174,21 +174,45 @@ bool ChatApp::modelsRequestActive() const noexcept {
 }
 
 bool ChatApp::busy() const noexcept {
-  return chatClient_.active() || modelsClient_.active();
+  return chatClient_.active() || chatClient_.pending() ||
+         modelsClient_.active() || modelsClient_.pending();
 }
 
-void ChatApp::bind() {
-  // Bind unconditionally: a request can finish between frames (or an SSE
-  // [DONE] can land before the first frame) while its completion is still
-  // waiting to be replayed. The clients ignore the call while cancelled.
-  modelsClient_.bind(*this);
-  chatClient_.bind(*this);
+void ChatApp::pumpResponses() {
+  chat::ChatDelta delta;
+
+  while (chatClient_.poll(delta)) {
+    if (!delta.reasoning.empty()) {
+      onChatReasoning(delta.reasoning);
+    }
+    if (!delta.content.empty()) {
+      onChatContent(delta.content);
+    }
+  }
+
+  if (chat::ChatResult const *result = chatClient_.result()) {
+    if (!result->ok) {
+      onChatError(result->error);
+    } else {
+      onChatFinished(result->finishReason);
+    }
+  }
+
+  if (chat::ModelsResult const *result = modelsClient_.result()) {
+    if (!result->ok) {
+      onModelsError(result->error);
+    } else {
+      onModelsBody(result->body);
+    }
+  }
 }
 
 void ChatApp::sync() {
   if (ui_ == nullptr) {
     return;
   }
+
+  pumpResponses();
 
   const u64 revision = store_.revision();
 
@@ -603,7 +627,7 @@ void ChatApp::submit() {
     return;
   }
 
-  chatui::MainPane *main = ui_->main();
+  chatui::ChatMain *main = ui_->main();
   cx::TextArea *input = main != nullptr ? main->input() : nullptr;
 
   if (input == nullptr) {
@@ -676,11 +700,11 @@ void ChatApp::startReply() {
 
 void ChatApp::startReplyFor(chat::Message *placeholder) {
   if (ui_ == nullptr || streaming_ || chatClient_.active() ||
-      placeholder == nullptr) {
+      chatClient_.pending() || placeholder == nullptr) {
     return;
   }
 
-  chatui::MainPane *main = ui_->main();
+  chatui::ChatMain *main = ui_->main();
 
   if (main == nullptr) {
     return;

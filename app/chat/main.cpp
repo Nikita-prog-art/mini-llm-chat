@@ -16,7 +16,8 @@
 #include <app/chat/fonts.h>
 #include <app/chat/present.h>
 
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/text_area.h>
+#include <mol/bricks/theme.h>
 #include <std/mem/obj_pool.h>
 #include <std/thr/coro.h>
 #include <std/thr/io_reactor.h>
@@ -138,9 +139,8 @@ void dumpDrawList(cx::Host &host, cx::DrawList const &list,
 
         if (getenv("CHAT_DEBUG_GLYPHS") != nullptr) {
           cx::Glyph glyphScratch[256];
-          cx::TextBackend &active = backend != nullptr
-                                        ? *backend
-                                        : cx::bricksTextBackend();
+          cx::StubTextBackend localStub;
+          cx::TextBackend &active = backend != nullptr ? *backend : localStub;
           const cx::ShapedText shaped = active.shape(
               command.text, command.style, glyphScratch, 256);
 
@@ -236,7 +236,6 @@ int runHeadless(cx::HeadlessHost &host, chatapp::ChatApp &app, bool demo,
     while (host.poll(pendingEvent)) {
     }
 
-    app.bind();
     app.sync();
 
     ++debugIterations;
@@ -366,7 +365,6 @@ int runInteractive(cx::Host &host, chatapp::ChatApp &app, bool demo,
       break;
     }
 
-    app.bind();
     app.sync();
 
     if (getenv("CHAT_DEBUG_DRAW") != nullptr) {
@@ -673,7 +671,7 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
         cx::HostConfig{u8"mini-llm-chat", cx::Size{width, height}, 1.0f});
     cx::ViewRoot root(pool);
     root.setClipboard(appClipboard);
-    root.setBricksTheme(uiTheme);
+    root.setTheme(uiTheme);
     if (fontChain.valid()) {
       root.setTextBackend(&fontChain);
     }
@@ -742,7 +740,7 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
 
   cx::ViewRoot root(pool);
   root.setClipboard(appClipboard);
-  root.setBricksTheme(uiTheme);
+  root.setTheme(uiTheme);
   if (fontChain.valid()) {
     root.setTextBackend(&fontChain);
   }

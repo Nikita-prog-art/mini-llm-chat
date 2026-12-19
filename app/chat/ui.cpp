@@ -1,4 +1,6 @@
-#include <app/chat/ui.h>
+#include <app/chat/ui_impl.h>
+
+#include <mol/bricks/theme.h>
 
 #include <mol/bricks/theme.h>
 #include <mol/host/clipboard.h>
@@ -32,7 +34,13 @@ cx::Theme chatTheme() {
   return theme;
 }
 
-void installChatTheme() { cx::setBricksTheme(chatTheme()); }
+ChatUi *ChatUi::create(cx::ViewRoot &root, AppActions &app) {
+  ChatRoot *tree = root.make<ChatRoot>();
+  tree->build(root, &app);
+  return tree;
+}
+
+
 
 
 namespace {
@@ -3846,6 +3854,10 @@ void ChatRoot::build(cx::ViewRoot &root, AppActions *app) {
   menu_ = root.make<ContextMenu>();
   addChild(menu_);
 }
+
+cx::View *ChatRoot::view() noexcept { return this; }
+
+void ChatRoot::arrange(cx::Rect bounds) { cx::View::arrange(bounds); }
 
 Sidebar *ChatRoot::sidebar() const noexcept { return sidebar_; }
 

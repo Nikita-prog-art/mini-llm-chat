@@ -1,5 +1,13 @@
 #include <app/chat/app.h>
-#include <app/chat/ui.h>
+#include <app/chat/ui_impl.h>
+
+#include <app/chat/store.h>
+
+#include <mol/bricks/button.h>
+#include <mol/bricks/label.h>
+#include <mol/bricks/markdown.h>
+#include <mol/bricks/paragraph.h>
+#include <mol/bricks/text_area.h>
 
 // build.py compiles only *_ut.cpp files into the test binary.
 
@@ -150,8 +158,6 @@ struct Harness {
   chatui::ChatRoot *ui = nullptr;
 
   Harness() : actions(root, store) {
-    cx::setBricksTextBackend(nullptr);
-
     ui = root.make<chatui::ChatRoot>();
     ui->build(root, &actions);
     actions.ui = ui;
@@ -1110,8 +1116,8 @@ STD_TEST_SUITE(ChatUi) {
 
   STD_TEST(SelectsAndCopiesTranscriptTextAcrossMessages) {
     Harness harness;
-    cx::clipboard().install(nullptr, nullptr, nullptr);
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
 
     harness.store.addMessage(0, chat::Role::User, StringView(u8"alpha beta"));
     auto *answer = harness.store.addMessage(0, chat::Role::Assistant,
@@ -1145,7 +1151,7 @@ STD_TEST_SUITE(ChatUi) {
 
     STD_INSIST(list->hasSelection());
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() ==
+    STD_INSIST(harness.root.clipboard().text() ==
                StringView(u8"alpha beta\nthought one\ngamma delta"));
 
     // Escape clears the highlight.
@@ -1155,8 +1161,8 @@ STD_TEST_SUITE(ChatUi) {
 
   STD_TEST(SelectAllCopiesRenderedMarkdownAndRawTex) {
     Harness harness;
-    cx::clipboard().install(nullptr, nullptr, nullptr);
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
 
     harness.store.addMessage(
         0, chat::Role::Assistant,
@@ -1187,15 +1193,15 @@ STD_TEST_SUITE(ChatUi) {
     harness.key(cx::Key::C, cx::Mods::Ctrl);
 
     STD_INSIST(
-        cx::clipboard().text() ==
+        harness.root.clipboard().text() ==
         StringView(u8"Title\nbold and code\nInline $E=mc^2$ formula.\n"
                    u8"$$\\frac{1}{2}$$\nline one\nline two"));
   }
 
   STD_TEST(DoubleClickSelectsWordAndContextMenuCopies) {
     Harness harness;
-    cx::clipboard().install(nullptr, nullptr, nullptr);
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
 
     harness.store.addMessage(0, chat::Role::User,
                              StringView(u8"alpha beta gamma"));
@@ -1233,7 +1239,7 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(list->hasSelection());
 
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"beta"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"beta"));
 
     // Right-click opens the context menu over the transcript.
     STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right,
@@ -1245,7 +1251,7 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(menu != nullptr);
     STD_INSIST(menu->isOpen());
 
-    cx::clipboard().set(StringView());
+    harness.root.clipboard().set(StringView());
 
     const cx::Rect copyItem = menu->itemBounds(0);
     STD_INSIST(copyItem.w > 0.0f);
@@ -1254,7 +1260,7 @@ STD_TEST_SUITE(ChatUi) {
     mouse(cx::EventType::MouseUp, cx::MouseButton::Left, copyItem.center());
 
     STD_INSIST(!menu->isOpen());
-    STD_INSIST(cx::clipboard().text() == StringView(u8"beta"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"beta"));
     STD_INSIST(list->hasSelection());
 
     // The menu also works without a selection: Select all and Clear remain.
@@ -1275,7 +1281,7 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(list->hasSelection());
 
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"alpha beta gamma"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"alpha beta gamma"));
 
     STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right,
                      wordPoint));
@@ -1359,8 +1365,8 @@ STD_TEST_SUITE(ChatUi) {
 
   STD_TEST(TripleClickSelectsTheParagraph) {
     Harness harness;
-    cx::clipboard().install(nullptr, nullptr, nullptr);
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
 
     harness.store.addMessage(0, chat::Role::User,
                              StringView(u8"alpha beta\ngamma delta"));
@@ -1393,13 +1399,13 @@ STD_TEST_SUITE(ChatUi) {
 
     STD_INSIST(list->hasSelection());
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"alpha beta"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"alpha beta"));
   }
 
   STD_TEST(InputContextMenuCutsCopiesPastesAndSelectsAll) {
     Harness harness;
-    cx::clipboard().install(nullptr, nullptr, nullptr);
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
 
     harness.sync();
     harness.arrange(900.0f, 400.0f);
@@ -1438,10 +1444,10 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(input->hasSelection());
 
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"hello"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"hello"));
 
     // Cut from the input menu copies and deletes the selection.
-    cx::clipboard().set(StringView());
+    harness.root.clipboard().set(StringView());
     STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right, point));
     mouse(cx::EventType::MouseUp, cx::MouseButton::Right, point);
     STD_INSIST(menu->isOpen());
@@ -1452,7 +1458,7 @@ STD_TEST_SUITE(ChatUi) {
     mouse(cx::EventType::MouseUp, cx::MouseButton::Left, cutItem.center());
     STD_INSIST(!menu->isOpen());
     STD_INSIST(input->Value().empty());
-    STD_INSIST(cx::clipboard().text() == StringView(u8"hello"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"hello"));
 
     // Paste from the input menu inserts the clipboard back.
     STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Right, point));
@@ -1507,8 +1513,8 @@ STD_TEST_SUITE(ChatUi) {
 
   STD_TEST(MultiClickSelectionExtendsByDragging) {
     Harness harness;
-    cx::clipboard().install(nullptr, nullptr, nullptr);
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
 
     harness.store.addMessage(0, chat::Role::User,
                              StringView(u8"alpha beta gamma"));
@@ -1541,22 +1547,22 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
                      leftPoint));
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"alpha beta"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"alpha beta"));
 
     // Moving back inside the word must not cut the word's base selection.
     STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
                      wordPoint));
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().set(cx::StringView());
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"beta"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"beta"));
 
     STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
                      leftPoint));
     mouse(cx::EventType::MouseUp, cx::MouseButton::Left, leftPoint);
 
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().set(cx::StringView());
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"alpha beta"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"alpha beta"));
 
     // Triple-click on the second paragraph and drag to the start of the first:
     // the paragraph stays selected and the drag extends up to the pointer.
@@ -1590,25 +1596,25 @@ STD_TEST_SUITE(ChatUi) {
                            secondLine));
     STD_INSIST(secondMouse(cx::EventType::MouseMove, cx::MouseButton::Left,
                            firstLineStart));
-    cx::clipboard().set(cx::StringView());
+    second.root.clipboard().set(cx::StringView());
     second.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() ==
+    STD_INSIST(second.root.clipboard().text() ==
                StringView(u8"alpha beta\ngamma delta"));
 
     // Back inside the base paragraph, the whole paragraph stays selected.
     STD_INSIST(secondMouse(cx::EventType::MouseMove, cx::MouseButton::Left,
                            secondLine));
-    cx::clipboard().set(cx::StringView());
+    second.root.clipboard().set(cx::StringView());
     second.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"gamma delta"));
+    STD_INSIST(second.root.clipboard().text() == StringView(u8"gamma delta"));
 
     STD_INSIST(secondMouse(cx::EventType::MouseMove, cx::MouseButton::Left,
                            firstLineStart));
     secondMouse(cx::EventType::MouseUp, cx::MouseButton::Left, firstLineStart);
 
-    cx::clipboard().set(cx::StringView());
+    second.root.clipboard().set(cx::StringView());
     second.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() ==
+    STD_INSIST(second.root.clipboard().text() ==
                StringView(u8"alpha beta\ngamma delta"));
   }
 
@@ -1639,8 +1645,8 @@ STD_TEST_SUITE(ChatUi) {
 
   STD_TEST(OldUserSelectionSurvivesStreamingUpdates) {
     Harness harness;
-    cx::clipboard().install(nullptr, nullptr, nullptr);
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
 
     harness.store.addMessage(0, chat::Role::User, StringView(u8"old user prompt"));
     harness.store.addMessage(0, chat::Role::Assistant, StringView(u8"old answer"));
@@ -1679,7 +1685,7 @@ STD_TEST_SUITE(ChatUi) {
 
     STD_INSIST(list->hasSelection());
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"old user prompt"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"old user prompt"));
 
     // A selection inside the streaming answer itself is still cleared when its
     // content changes.
@@ -1700,13 +1706,13 @@ STD_TEST_SUITE(ChatUi) {
     harness.arrange(900.0f, 500.0f);
     STD_INSIST(list->hasSelection());
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"old user prompt"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"old user prompt"));
   }
 
   STD_TEST(AssistantCopyButtonCopiesRawMarkdownBelowTheAnswer) {
     Harness harness;
-    cx::clipboard().install(nullptr, nullptr, nullptr);
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
 
     harness.store.addMessage(0, chat::Role::User, StringView(u8"question"));
     harness.store.addMessage(0, chat::Role::Assistant,
@@ -1734,7 +1740,7 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(answerView->copyButton()->Label() == StringView(u8"Copy"));
 
     harness.click(answerView->copyButton());
-    STD_INSIST(cx::clipboard().text() ==
+    STD_INSIST(harness.root.clipboard().text() ==
                StringView(u8"# Title\n\n**bold** answer"));
 
     auto *copyButton =
@@ -1785,8 +1791,8 @@ STD_TEST_SUITE(ChatUi) {
 
   STD_TEST(UserCopyButtonCopiesThePrompt) {
     Harness harness;
-    cx::clipboard().install(nullptr, nullptr, nullptr);
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
 
     harness.store.addMessage(0, chat::Role::User, StringView(u8"copy this prompt"));
     harness.sync();
@@ -1804,7 +1810,7 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(userView->editButton()->windowBounds().w > 0.0f);
 
     harness.click(userView->copyButton());
-    STD_INSIST(cx::clipboard().text() == StringView(u8"copy this prompt"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"copy this prompt"));
 
     auto *copyButton =
         static_cast<chatui::CopyAnswerButton *>(userView->copyButton());
@@ -2051,8 +2057,8 @@ STD_TEST_SUITE(ChatUi) {
 
   STD_TEST(ComposerMouseSelectionAndOutsideReleaseWork) {
     Harness harness;
-    cx::clipboard().install(nullptr, nullptr, nullptr);
-    cx::clipboard().set(cx::StringView());
+    harness.root.clipboard().install(nullptr, nullptr, nullptr);
+    harness.root.clipboard().set(cx::StringView());
 
     harness.sync();
     harness.arrange(900.0f, 400.0f);
@@ -2065,8 +2071,8 @@ STD_TEST_SUITE(ChatUi) {
     const cx::Rect inputBox = input->windowBounds();
     const cx::Rect transcriptBox =
         harness.ui->main()->messages()->windowBounds();
-    const cx::Rect viewBox{inputBox.x + cx::bricksTheme().insetX,
-                           inputBox.y + cx::bricksTheme().insetY, 0.0f, 0.0f};
+    const cx::Rect viewBox{inputBox.x + harness.root.theme().insetX,
+                           inputBox.y + harness.root.theme().insetY, 0.0f, 0.0f};
     const cx::Point y0{0.0f, viewBox.y + 5.0f};
 
     const auto mouse = [&](cx::EventType type, cx::MouseButton button,
@@ -2089,7 +2095,7 @@ STD_TEST_SUITE(ChatUi) {
     STD_INSIST(input->selection() == StringView(u8"hello"));
 
     harness.key(cx::Key::C, cx::Mods::Ctrl);
-    STD_INSIST(cx::clipboard().text() == StringView(u8"hello"));
+    STD_INSIST(harness.root.clipboard().text() == StringView(u8"hello"));
 
     // Dragging out of the field into the transcript keeps extending and
     // releasing there ends the drag through ChatRoot's forwarding.

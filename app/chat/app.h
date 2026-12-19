@@ -1,9 +1,9 @@
 #pragma once
 
 // The chat controller: owns the document, the two wire clients and the view
-// tree, implements the views' AppActions, and turns sink callbacks into store
-// mutations plus a view refresh. Nothing here blocks: the host loop calls
-// pump() every frame and sync() right after it.
+// tree, implements the views' AppActions, and turns polled Future/delta state
+// into store mutations plus a view refresh. Nothing here blocks: the host loop
+// calls sync() every frame.
 
 #include <app/chat/llm_client.h>
 #include <app/chat/store.h>
@@ -18,13 +18,11 @@
 #include <std/sys/types.h>
 
 namespace chatui {
-class ChatRoot;
+class ChatUi;
 }
 
 namespace chatapp {
-class ChatApp : public chatui::AppActions,
-                private chat::ChatSink,
-                private chat::ModelsSink {
+class ChatApp : public chatui::AppActions {
 public:
   // `pool` is the one arena for the app's document, persistent strings,
   // interned model ids and network fibers; pass the same pool given to
@@ -41,18 +39,14 @@ public:
   // Builds the view tree and starts the model-list request.
   void build();
 
-  // Points both clients at this object as their sink. The requests themselves
-  // run as fibers, so this never blocks and never polls.
-  void bind();
-
-  // Brings the view tree in sync with the store; call after bind() and
-  // before arranging the frame.
+  // Drains streamed deltas and completed Futures, then brings the view tree
+  // in sync with the store; call every frame before arranging.
   void sync();
 
   // True while a request needs frames: the host then schedules a wake-up.
   bool busy() const noexcept;
 
-  chatui::ChatRoot *ui() const noexcept;
+  chatui::ChatUi *ui() const noexcept;
 
   // Synthetic conversations for screenshots and the headless gate. Never
   // touches the file system by itself (the caller decides whether to save).
@@ -101,15 +95,13 @@ public:
                      stl::StringView systemPrompt) override;
 
 private:
-  // ChatSink.
-  void onChatReasoning(stl::StringView text) override;
-  void onChatContent(stl::StringView text) override;
-  void onChatFinished(stl::StringView finishReason) override;
-  void onChatError(stl::StringView message) override;
-
-  // ModelsSink.
-  void onModelsBody(stl::StringView json) override;
-  void onModelsError(stl::StringView message) override;
+  void pumpResponses();
+  void onChatReasoning(stl::StringView text);
+  void onChatContent(stl::StringView text);
+  void onChatFinished(stl::StringView finishReason);
+  void onChatError(stl::StringView message);
+  void onModelsBody(stl::StringView json);
+  void onModelsError(stl::StringView message);
 
   void startModels();
   void parseModels(stl::StringView json);
@@ -134,7 +126,7 @@ private:
   bool savingBlocked_ = false;
   chat::ChatStore store_;
 
-  chatui::ChatRoot *ui_ = nullptr;
+  chatui::ChatUi *ui_ = nullptr;
 
   chat::ChatClient chatClient_;
   chat::ModelsClient modelsClient_;

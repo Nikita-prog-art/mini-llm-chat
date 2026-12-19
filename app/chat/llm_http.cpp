@@ -848,6 +848,13 @@ namespace chat {
 
     bool HttpRequest::start(stl::StringView method, stl::StringView baseUrl, stl::StringView path, stl::StringView body, stl::Buffer &error, HttpSink &sink) {
         cancel();
+        error.reset();
+
+        if (exec_ == nullptr) {
+            httpAppendBytes(error, u8"no executor for the request");
+
+            return false;
+        }
 
         Impl *impl_ = nullptr;
 
