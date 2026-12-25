@@ -137,20 +137,23 @@ void CanvasBuffer::resize(cx::Size size) {
       static_cast<size_t>(stride) * static_cast<size_t>(h > 0 ? h : 0);
 
   if (bytes == 0) {
+    storage.reset();
     canvas = cx::Canvas{0, 0, 0, nullptr};
     return;
   }
 
-  pixels.zero(bytes);
-  canvas = cx::Canvas{w, h, stride, static_cast<u8 *>(pixels.mutData())};
+  storage = stl::ObjPool::fromMemory();
+  u8 *pixels = static_cast<u8 *>(storage->allocate(bytes));
+  stl::memZero(pixels, pixels + bytes);
+  canvas = cx::Canvas{w, h, stride, pixels};
 }
 
 void CanvasBuffer::clear() {
   const size_t bytes = static_cast<size_t>(width > 0 ? width : 0) *
                        static_cast<size_t>(height > 0 ? height : 0) * 4u;
 
-  if (bytes != 0) {
-    pixels.zero(bytes);
+  if (bytes != 0 && canvas.pixels != nullptr) {
+    stl::memZero(canvas.pixels, canvas.pixels + bytes);
   }
 }
 
@@ -216,7 +219,7 @@ void Presenter::present(cx::Host &host, cx::DrawList const &list,
     const i32 y1 = static_cast<i32>(rects[i].bottom());
 
     for (i32 y = y0; y < y1; ++y) {
-      u8 *row = static_cast<u8 *>(frame.pixels.mutData()) +
+      u8 *row = frame.canvas.pixels +
                 static_cast<size_t>(y) * static_cast<size_t>(frame.width) * 4u +
                 static_cast<size_t>(x0) * 4u;
 

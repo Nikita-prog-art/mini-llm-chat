@@ -51,6 +51,135 @@
 #include <stdlib.h>
 
 namespace {
+// Checks that a resolved font path exists without opening/loading the face.
+// Optional faces stay lazy: emoji alone is over 12 MiB on Windows and most
+// sessions never render an emoji or a formula.
+bool fontFileExists(stl::StringView path) noexcept {
+  if (path.empty()) {
+    return false;
+  }
+
+#ifdef _WIN32
+  WCHAR wide[1024] = {};
+
+  const int length = MultiByteToWideChar(CP_UTF8, 0,
+                                         reinterpret_cast<const char *>(path.data()),
+                                         static_cast<int>(path.length()), wide,
+                                         1023);
+
+  if (length <= 0) {
+    return false;
+  }
+
+  wide[length] = L'\0';
+  const DWORD attributes = GetFileAttributesW(wide);
+
+  return attributes != INVALID_FILE_ATTRIBUTES &&
+         (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+#else
+  stl::Buffer file(path);
+  FILE *stream = fopen(file.cStr(), "rb");
+
+  if (stream == nullptr) {
+    return false;
+  }
+
+  fclose(stream);
+  return true;
+#endif
+}
+
+// Creates an optional text backend on first use. A chain that has regular
+// Latin/Cyrillic text touches only the primary face; emoji, math, mono and
+// styled variants are opened only when a run actually asks for them.
+class LazyTextBackend final : public cx::TextBackend {
+public:
+  LazyTextBackend(stl::ObjPool *pool, stl::StringView path) noexcept
+      : pool_(pool), path_(path), pathExists_(fontFileExists(path)) {}
+
+  bool valid() const noexcept override { return pathExists_; }
+
+  stl::StringView lastErrorStep() const noexcept override {
+    cx::TextBackend *backend = ensure();
+    return backend != nullptr ? backend->lastErrorStep() : stl::StringView();
+  }
+
+  bool match(stl::StringView family) const noexcept override {
+    cx::TextBackend *backend = ensure();
+    return backend != nullptr && backend->match(family);
+  }
+
+  bool covers(u32 codepoint) const noexcept override {
+    cx::TextBackend *backend = ensure();
+    return backend != nullptr && backend->covers(codepoint);
+  }
+
+  bool hasColor() const noexcept override {
+    cx::TextBackend *backend = ensure();
+    return backend != nullptr && backend->hasColor();
+  }
+
+  cx::ShapedText shape(stl::StringView text, cx::TextStyle style,
+                       cx::Glyph *glyphs = nullptr,
+                       size_t capacity = 0) const noexcept override {
+    cx::TextBackend *backend = ensure();
+
+    if (backend == nullptr) {
+      return cx::ShapedText{glyphs, 0, 0.0f, 0.0f, 0.0f, 0, false, 0};
+    }
+
+    return backend->shape(text, style, glyphs, capacity);
+  }
+
+  bool rasterize(cx::ShapedText const &shaped, cx::Point origin, u8 *mask,
+                 i32 width, i32 height, i32 stride) const noexcept override {
+    cx::TextBackend *backend = ensure();
+    return backend != nullptr &&
+           backend->rasterize(shaped, origin, mask, width, height, stride);
+  }
+
+  bool rasterizeColor(cx::ShapedText const &shaped, cx::Point origin,
+                      cx::Color textColor, u8 *rgba, i32 width, i32 height,
+                      i32 stride) const noexcept override {
+    cx::TextBackend *backend = ensure();
+    return backend != nullptr && backend->rasterizeColor(
+                                     shaped, origin, textColor, rgba, width,
+                                     height, stride);
+  }
+
+  cx::TextMetrics metrics(cx::TextStyle style) const noexcept override {
+    cx::TextBackend *backend = ensure();
+    return backend != nullptr ? backend->metrics(style) : cx::stubTextMetrics;
+  }
+
+  cx::f32 lineAdvance(stl::StringView text,
+                      cx::TextStyle style) const noexcept override {
+    cx::TextBackend *backend = ensure();
+    return backend != nullptr ? backend->lineAdvance(text, style) : 0.0f;
+  }
+
+private:
+  cx::TextBackend *ensure() const noexcept {
+    if (!attempted_) {
+      attempted_ = true;
+
+      if (pathExists_) {
+        inner_ = cx::createTextBackend(
+            pool_, stl::StringView(
+                       static_cast<const u8 *>(path_.data()), path_.used()));
+      }
+    }
+
+    return inner_ != nullptr && inner_->valid() ? inner_ : nullptr;
+  }
+
+  stl::ObjPool *pool_ = nullptr;
+  stl::Buffer path_{};
+  bool pathExists_ = false;
+  mutable cx::TextBackend *inner_ = nullptr;
+  mutable bool attempted_ = false;
+};
+
 // Writes the canvas as a bottom-up 24-bit BMP. A deterministic visual check:
 // no display, no window manager, no screenshot tool involved.
 bool writeBmp(const char *path, cx::Canvas const &canvas) {
@@ -606,23 +735,20 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
   // backend: Segoe UI + Segoe UI Symbol + Segoe UI Emoji + Segoe UI variants +
   // Consolas + Cambria Math on Windows, fontconfig's matches on Linux.
   cx::TextBackend *uiFace = cx::createTextBackend(pool, fonts.primaryPath());
-  cx::TextBackend *symbolFace =
-      fonts.hasSymbol() ? cx::createTextBackend(pool, fonts.symbolPath())
-                        : nullptr;
-  cx::TextBackend *emojiFace = cx::createTextBackend(pool, fonts.emojiPath());
-  cx::TextBackend *boldFace =
-      fonts.hasBold() ? cx::createTextBackend(pool, fonts.boldPath()) : nullptr;
-  cx::TextBackend *italicFace =
-      fonts.hasItalic() ? cx::createTextBackend(pool, fonts.italicPath())
-                        : nullptr;
-  cx::TextBackend *boldItalicFace =
-      fonts.hasBoldItalic()
-          ? cx::createTextBackend(pool, fonts.boldItalicPath())
-          : nullptr;
-  cx::TextBackend *monoFace =
-      fonts.hasMono() ? cx::createTextBackend(pool, fonts.monoPath()) : nullptr;
-  cx::TextBackend *mathFace =
-      fonts.hasMath() ? cx::createTextBackend(pool, fonts.mathPath()) : nullptr;
+  const auto lazyFace = [pool](stl::Buffer const &path) noexcept
+      -> cx::TextBackend * {
+    return path.empty()
+               ? nullptr
+               : pool->make<LazyTextBackend>(pool, chatfonts::FontPaths::pathOf(path));
+  };
+
+  cx::TextBackend *symbolFace = lazyFace(fonts.symbol);
+  cx::TextBackend *emojiFace = lazyFace(fonts.emoji);
+  cx::TextBackend *boldFace = lazyFace(fonts.bold);
+  cx::TextBackend *italicFace = lazyFace(fonts.italic);
+  cx::TextBackend *boldItalicFace = lazyFace(fonts.boldItalic);
+  cx::TextBackend *monoFace = lazyFace(fonts.mono);
+  cx::TextBackend *mathFace = lazyFace(fonts.math);
 
   cx::FontChain fontChain;
 
@@ -632,7 +758,7 @@ int appMain(int argc, char **argv, stl::ObjPool *pool, stl::CoroExecutor *exec,
   if (symbolFace != nullptr && symbolFace->valid()) {
     fontChain.add(symbolFace);
   }
-  if (emojiFace->valid()) {
+  if (emojiFace != nullptr && emojiFace->valid()) {
     fontChain.add(emojiFace);
   }
   if (boldFace != nullptr && boldFace->valid()) {

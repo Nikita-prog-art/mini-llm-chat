@@ -18,7 +18,7 @@
 #include <mol/paint/draw_list.h>
 #include <mol/text/text.h>
 
-#include <std/lib/buffer.h>
+#include <std/mem/obj_pool.h>
 #include <std/str/view.h>
 #include <std/sys/types.h>
 
@@ -62,7 +62,10 @@ void scaleDisplayList(cx::DrawList const &source, cx::f32 scale,
 // RGBA8 canvas storage that grows with the requested size and is zeroed on
 // resize: the rasterizer writes only covered pixels and blends over zero.
 struct CanvasBuffer {
-  stl::Buffer pixels;
+  // The pixel storage is an exact-size allocation from its own small pool,
+  // replaced on resize. stl::Buffer would round a 5.9 MiB physical canvas up
+  // to an 8 MiB capacity, costing a few MiB of resident memory on HiDPI.
+  stl::ObjPool::Ref storage{};
   cx::Canvas canvas{0, 0, 0, nullptr};
   i32 width = 0;
   i32 height = 0;
